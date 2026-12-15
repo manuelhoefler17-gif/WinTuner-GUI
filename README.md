@@ -4,7 +4,7 @@
 
 [![PowerShell Version](https://img.shields.io/badge/PowerShell-7.0%2B-blue.svg)](https://github.com/PowerShell/PowerShell)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.10.28-orange.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.10.29-orange.svg)](CHANGELOG.md)
 
 ## 🎯 Overview
 
@@ -353,17 +353,17 @@ Update actions remain disabled until their required candidates or checked select
 
 Before each upload, the existing Intune version and assignment settings are checked again. A changed assignment or a built version that differs from the approved preview blocks that app's upload and requires a new review. This includes automatic previous-version package fallback.
 
-In development version 0.10.29, AutoUpdate configuration handles Available assignments independently, including **All users** and **All devices**. One failed assignment no longer prevents processing later assignments. Changed settings are read back before reporting success; unconfirmed settings appear as warnings in the update summary and must be checked in Intune. A warning does not undo a successful upload or automatically repeat deployment. Assignment targets, filters and Required/Uninstall intents are not changed.
+In version 0.10.29, AutoUpdate configuration handles Available assignments independently, including **All users** and **All devices**. One failed assignment no longer prevents processing later assignments. Changed settings are read back before reporting success; unconfirmed settings appear as warnings in the update summary and must be checked in Intune. A warning does not undo a successful upload or automatically repeat deployment. Assignment targets, filters and Required/Uninstall intents are not changed.
 
 From version 0.10.25, transient HTTP 408, 429, 500, 502, 503 and 504 errors and timeout exceptions during package creation or direct delegated Graph requests have at most three attempts with a total retry-wait budget of 120 seconds. `Retry-After` is honored when available; otherwise increasing delays are used. Update package retries show their wait and attempt in the status/log. Complete app deployments are never automatically repeated. Authentication failures, hash mismatches and missing resources retain their existing handling. The Graph SDK keeps its own retry handling for app-only requests.
 
 From version 0.10.28, HTTP 429 without a usable `Retry-After` uses 15 and 30 seconds of backoff; other transient failures keep the 3 and 5 second fallback. A valid `Retry-After` takes precedence, including shorter delays. A server delay exceeding the remaining retry-wait budget stops the operation instead of retrying early. Background update retry messages appear once and include the HTTP status when known. These waits reduce immediate repeated requests but cannot guarantee that an external service will lift its rate limit before the final attempt.
 
-In development version 0.10.29, HTTP 404 package-build failures show the package ID/version and missing-resource guidance. A package can still appear in the WinGet catalog while its manifest or installer is unavailable. Check the source and refresh package metadata before retrying; a 404 alone does not identify which resource failed. Failed builds are not uploaded, and installer integrity checks remain mandatory.
+In version 0.10.29, HTTP 404 package-build failures show the package ID/version and missing-resource guidance. A package can still appear in the WinGet catalog while its manifest or installer is unavailable. Check the source and refresh package metadata before retrying; a 404 alone does not identify which resource failed. Failed builds are not uploaded, and installer integrity checks remain mandatory.
 
 Open **Settings > Update history...** while signed in to view the latest 500 completed app-update results for the current tenant and export the displayed rows to CSV. History is stored locally under `%LOCALAPPDATA%\WinTuner\UpdateHistory\<tenant-id>` and retained across GUI restarts and cache clearing. It contains timestamps, package/version identifiers, outcome and reason code; raw service errors and authentication material are excluded. It is a local operational record, not a server audit log. An interrupted app may have no final history entry; earlier completed items remain recorded. CSV exports neutralize leading spreadsheet formulas in text values.
 
-#### Import package lists (development 0.10.29)
+#### Import package lists (0.10.29)
 
 Open **WinGet Apps > Import package list...** after choosing the package folder. Select **Package only** or **Package and upload to Intune**, then load a TXT file with one ID or app name per line, or a CSV file with a `PackageId` column (IDs or names). Comma and semicolon CSV delimiters are supported. Example TXT content:
 
@@ -381,17 +381,17 @@ Imported names such as `FileZilla` trigger a WinGet search and add matching exac
 
 Operations run in a background runspace with per-package results. A failed package does not stop later packages. **Cancel after current** stops before the next package; cancellation during packaging also prevents the pending upload. An already running upload finishes before the dialog closes. Completed uploads are not automatically replayed. Successful apps are unchecked automatically; failed or unprocessed apps remain checked for an explicit retry. To upload previously packaged apps, switch the mode, check the desired rows again and start the selection.
 
-#### Package operation interfaces (development 0.10.29)
+#### Package operation interfaces (0.10.29)
 
 Package building, artifact validation and deployment in app updates, Discovery deployment and individual uploads use fixed private functions. These workflow entry points no longer accept `BuildPackage`, `ValidateArtifact` or `DeployPackage` ScriptBlocks. Automated tests substitute those functions with mocks; GUI/package data is passed as arguments. This narrows those interfaces and removes the flagged callback pattern, but does not replace source-integrity checks or constitute a full security audit.
 
-#### WinTuner module updates (development 0.10.29)
+#### WinTuner module updates (0.10.29)
 
 Each GUI startup checks the latest stable **WinTuner PowerShell module** in the public PowerShell Gallery before importing it. A missing or newer version is installed for the current Windows user using an exact version; existing versions are retained and newer local versions are not downgraded. Prerelease versions are not requested, repository trust is not changed, and publisher checks are not bypassed. The startup check is separate from the GUI's GitHub update check and the optional app-update scan after login.
 
 If the Gallery cannot be queried, an installed module can be used with an explicit warning that its freshness could not be verified. A failed installation of a known newer version, a failed import, or no installed module while offline stops startup with an error. Start the GUI in a fresh PowerShell 7 process so an older loaded assembly cannot be mixed with a newer module.
 
-#### Installation status (development 0.10.29)
+#### Installation status (0.10.29)
 
 After an upload or update, open **Settings > Installation status...** while signed in and idle. The viewer loads WinTuner/WingetIntune-managed Win32 apps through the verified Graph session, including multiple pages. Choose the exact app by name, version and Intune app ID. **Reload apps** reads the current inventory after an upload/replacement; **Refresh selected status** reads only the selected app report. The first app is queried once after loading the list; there is no continuous polling or automatic report scan for every app. Superseded versions may still appear in the inventory, so select the intended version/ID.
 
@@ -646,7 +646,7 @@ A development checkout intentionally uses its local dependency files and is ther
 
 See [CHANGELOG.md](CHANGELOG.md) for the complete version history.
 
-Current stable release: **v0.10.28**.
+Current stable release: **v0.10.29**.
 
 ---
 

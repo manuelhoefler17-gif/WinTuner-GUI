@@ -2,7 +2,7 @@
 
 All notable changes to WinTuner GUI are documented here.
 
-## [0.10.29] – Unreleased
+## [0.10.29] – 2026-12-15
 
 ### Added
 - Import TXT or CSV package-ID lists from WinGet Apps, review resolved target versions, and choose local packaging or packaging with upload to the verified tenant. Includes duplicate handling, per-package results and cooperative cancellation.

@@ -4,7 +4,7 @@
 
 Development version: **0.10.29**
 
-Latest published stable release: **v0.10.28**
+Latest published stable release: **v0.10.29**
 
 Repository:
 `manuelhoefler17-gif/WinTuner-GUI`
@@ -17,6 +17,14 @@ Branches:
 - Changes reach `main` only through Pull Requests
 
 The v0.10.28 release is published and verified. The retry fix and release metadata reached `main` through Pull Requests #155 and #156; `Test` is synchronized with `main` after each merge.
+
+## 0.10.29 Release Preparation
+
+- Implementation integrated through Pull Request #159 at de5cef0 after both GitHub checks passed; main and Test were synchronized.
+- Final local validation: 64 PowerShell files parsed without errors; 347 Pester tests passed; git diff --check passed.
+- User confirmed the separate search-result selection workflow and the real package-list upload after the nested artifact-validator fix.
+- Release metadata dated 2026-12-15. Distribution uses WinTuner_GUI.ps1 and WinTuner_GUI.ps1.sha256; tagged standalone dependency bootstrap and downloaded assets are verified as part of publication.
+- Remaining validation limits are broader installation-report E2E cases and live confirmation of AutoUpdate on the reported global assignment. Controlled old-app cleanup and sanitized diagnostic export remain future work.
 
 ## Development Work for 0.10.29
 
@@ -43,7 +51,7 @@ The v0.10.28 release is published and verified. The retry fix and release metada
 - The test runner now also fails when Pester reports a failed test container/discovery, even when FailedCount is zero.
 - HTTP 404 package-build results now identify the package/version and explain catalog versus resource availability without assuming whether a manifest or installer failed. No upload follows a failed build; unrelated errors and integrity failures retain their own handling.
 - Investigated missing AutoUpdate on global Available targets: the existing helper was target-independent, but stopped at its first assignment error and did not verify persisted changes. Per-assignment failures now allow later targets to proceed; changed settings are read back, and unresolved warnings surface in the GUI summary. Tests explicitly cover All users/All devices, preserved settings/targets, mixed intents, continuation after 404 and unchanged readback. Live confirmation of the reported global-target case remains pending.
-- Final manual GUI/tenant validation is pending, including comparison with Intune and closing the viewer during an active read. Tags and publication for 0.10.29 still require separate approval.
+- Final manual GUI/tenant validation is pending, including comparison with Intune and closing the viewer during an active read. The user authorized the v0.10.29 tag and release on 2026-12-15; broader live-report/global-target cases remain documented validation limits.
 - Added a startup check for the latest stable upstream WinTuner module from the public PSGallery. Missing/new versions are installed at CurrentUser scope before exact-version import, without removing existing versions, changing trust or skipping publisher checks. Gallery failures explicitly warn before using an installed version; failed known updates/imports stop startup. A loaded older module requires a fresh process.
 - Live startup-helper validation installed and imported the Gallery's stable WinTuner 1.4.1 for the current user. All eight required upstream cmdlets and the existing deployment parameters are present. No tenant writes were performed during validation. Brother iPrint&Scan was identified by the user as the app affected by the pending global-target AutoUpdate case.
 - Remaining feature-list items after this block: 7 (controlled old-app cleanup), 8 (sanitized diagnostic export).
@@ -818,7 +826,7 @@ For significant function changes, prefer replacing a complete known block rather
 
 Latest published stable release:
 
-**v0.10.28**
+**v0.10.29**
 
 Current development version:
 
