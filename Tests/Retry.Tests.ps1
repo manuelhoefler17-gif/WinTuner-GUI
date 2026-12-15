@@ -1,6 +1,12 @@
 BeforeAll { Import-Module (Join-Path $PSScriptRoot '..\Modules\WinTuner.Retry.psm1') -Force }
 
 Describe 'Bounded transient retries' {
+    It 'does not retry a hash mismatch even when its digest contains HTTP-like digits' {
+        $calls=@{Count=0}
+        $operation={ $calls.Count++; throw 'Hash mismatch: expected A429B500C but got D503E' }.GetNewClosure()
+        { Invoke-WinTunerRetry -Operation $operation -Wait { throw 'Must not wait' } } | Should -Throw '*Hash mismatch*'
+        $calls.Count | Should -Be 1
+    }
     It 'retries a transient failure and reports the wait before returning success' {
         $state = @{ Calls = 0 }
         $waits = [Collections.Generic.List[int]]::new()

@@ -4,6 +4,14 @@ BeforeAll {
 }
 
 Describe 'Invoke-WinTunerPackageUpload' {
+    It 'preserves HTTP diagnostics separately from the service error body' {
+        Mock Test-WinTunerUploadArtifact -ModuleName WinTuner.PackageUpload { [pscustomobject]@{IsValid=$true;IntuneWinPath='test.intunewin'} }
+        Mock Publish-WinTunerUploadPackage -ModuleName WinTuner.PackageUpload { throw [Net.Http.HttpRequestException]::new('private-error-body',$null,[Net.HttpStatusCode]::Forbidden) }
+        $result=Invoke-WinTunerPackageUpload -PackageId Vendor.App -Version 2.0 -RootPackageFolder $TestDrive
+        $result.ReasonCode|Should -Be 'DeploymentFailed'
+        $result.StatusCode|Should -Be 403
+        $result.ErrorType|Should -Match 'HttpRequestException'
+    }
     It 'validates the exact artifact before deploying it' {
         $events = [System.Collections.Generic.List[string]]::new()
         $validator = {

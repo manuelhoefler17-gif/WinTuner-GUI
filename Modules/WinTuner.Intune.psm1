@@ -15,7 +15,7 @@ function Invoke-WinTunerDelegatedGraphRequest {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$Uri,
-        [ValidateSet('GET', 'PATCH')][string]$Method = 'GET',
+        [ValidateSet('GET', 'PATCH', 'POST')][string]$Method = 'GET',
         [AllowNull()][string]$Body
     )
 
@@ -24,6 +24,12 @@ function Invoke-WinTunerDelegatedGraphRequest {
         $target.Host -ne 'graph.microsoft.com' -or $target.Port -ne 443 -or
         -not [string]::IsNullOrEmpty($target.UserInfo)) {
         throw 'The Graph request must target https://graph.microsoft.com.'
+    }
+    if ($Method -eq 'POST') {
+        # POST is allowed only for this read-only report action, never arbitrary writes.
+        if ($target.AbsoluteUri -ne 'https://graph.microsoft.com/beta/deviceManagement/reports/getAppStatusOverviewReport') { throw 'Only the application status report can use this read-only POST path.' }
+        $reportBody = $Body | ConvertFrom-Json -AsHashtable -ErrorAction Stop
+        if ($reportBody.Count -ne 1 -or -not $reportBody.ContainsKey('filter') -or [string]$reportBody.filter -notmatch '^\(ApplicationId eq ''[0-9a-fA-F-]{36}''\)$') { throw 'The report requires one exact application-ID filter.' }
     }
 
     $token = $null
@@ -69,6 +75,28 @@ function Invoke-WinTunerGraphRequest {
         $parameters.ContentType = $ContentType
     }
     Invoke-MgGraphRequest @parameters
+}
+
+function Invoke-WinTunerAppStatusReport {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][guid]$GraphId)
+    if ($GraphId -eq [guid]::Empty) { throw 'An exact Intune app ID is required for reporting.' }
+    $uri = 'https://graph.microsoft.com/beta/deviceManagement/reports/getAppStatusOverviewReport'
+    $body = @{filter = "(ApplicationId eq '$($GraphId.ToString('D'))')"} | ConvertTo-Json -Compress
+    if ([AppDomain]::CurrentDomain.GetData('WinTuner.GUI.DelegatedGraphContext')) {
+        $command = Get-Command Invoke-WinTunerDelegatedGraphRequest
+        $response = Invoke-WinTunerRetry -Operation { & $command -Uri $uri -Method POST -Body $body }.GetNewClosure()
+    } else {
+        $response = Invoke-MgGraphRequest -Uri $uri -Method POST -Body $body -ContentType 'application/json' -OutputType HttpResponseMessage -ErrorAction Stop
+    }
+    if ($response -is [Net.Http.HttpResponseMessage]) {
+        try {
+            [void]$response.EnsureSuccessStatusCode()
+            return $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+        } finally { $response.Dispose() }
+    }
+    if ($response -is [byte[]]) { return [Text.Encoding]::UTF8.GetString($response) }
+    return $response
 }
 
 function Get-WinTunerGraphContextValidation {
@@ -520,6 +548,7 @@ function Disconnect-WinTunerGraph {
 Export-ModuleMember -Function `
     Get-WinTunerGraphContext, `
     Invoke-WinTunerGraphRequest, `
+    Invoke-WinTunerAppStatusReport, `
     Connect-WinTunerGraph, `
     Get-WinTunerGraphContextValidation, `
     Confirm-WinTunerGraphContext, `

@@ -44,7 +44,7 @@ $configuration.Run.Exit = $false
 $configuration.Output.Verbosity = 'Detailed'
 
 $result = Invoke-Pester -Configuration $configuration
-if ($result.FailedCount -gt 0) {
+if ($result.Result -ne 'Passed' -or $result.FailedCount -gt 0) {
     throw "Pester failed: $($result.FailedCount) failed, $($result.PassedCount) passed."
 }
 
