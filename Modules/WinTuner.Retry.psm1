@@ -3,6 +3,10 @@ Set-StrictMode -Version Latest
 function Get-WinTunerRetryPolicy {
     param([Parameter(Mandatory)][System.Management.Automation.ErrorRecord]$ErrorRecord)
 
+    # Hashes may themselves contain digits such as 429/500; never classify integrity failures as HTTP retries.
+    if ($ErrorRecord.Exception.Message -match 'Hash mismatch|checksum mismatch') {
+        return [pscustomobject]@{ CanRetry=$false; StatusCode=0; RetryAfterSeconds=$null }
+    }
     $status = 0
     $retryAfter = $null
     $exception = $ErrorRecord.Exception

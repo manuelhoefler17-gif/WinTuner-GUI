@@ -92,7 +92,13 @@ function Set-WinTunerAvailableAssignmentAutoUpdate {
     $escapedGraphId = [uri]::EscapeDataString($GraphId)
     $nextLink = "https://graph.microsoft.com/v1.0/deviceAppManagement/mobileApps/$escapedGraphId/assignments?`$top=999"
     $assignments = [System.Collections.Generic.List[object]]::new()
+    $seenLinks = [Collections.Generic.HashSet[string]]::new()
     while (-not [string]::IsNullOrWhiteSpace($nextLink)) {
+        $pageUri = [uri]$nextLink
+        if ($pageUri.Scheme -ne 'https' -or $pageUri.Host -ne 'graph.microsoft.com' -or $pageUri.Port -ne 443 -or -not [string]::IsNullOrEmpty($pageUri.UserInfo) -or
+            $pageUri.AbsolutePath -ne "/v1.0/deviceAppManagement/mobileApps/$escapedGraphId/assignments" -or -not $seenLinks.Add($nextLink) -or $seenLinks.Count -gt 1000) {
+            throw 'Invalid assignment pagination.'
+        }
         $page = & $InvokeGraphRequest 'GET' $nextLink $null
         foreach ($assignment in @(Get-WinTunerAppUpdateObjectValue -InputObject $page -Name 'value')) {
             if ($assignment) { $assignments.Add($assignment) }
@@ -103,12 +109,21 @@ function Set-WinTunerAvailableAssignmentAutoUpdate {
     $availableCount = 0
     $enabledCount = 0
     $alreadyEnabledCount = 0
+    $failures = [Collections.Generic.List[string]]::new()
     foreach ($assignment in $assignments) {
         if (-not [string]::Equals([string](Get-WinTunerAppUpdateObjectValue -InputObject $assignment -Name 'intent'), 'available', [System.StringComparison]::OrdinalIgnoreCase)) {
             continue
         }
         $availableCount++
+        $target = Get-WinTunerAppUpdateObjectValue $assignment 'target'
+        $targetType = [string](Get-WinTunerAppUpdateObjectValue $target '@odata.type')
+        $targetName = switch ($targetType.TrimStart('#')) {
+            'microsoft.graph.allLicensedUsersAssignmentTarget' { 'All users' }
+            'microsoft.graph.allDevicesAssignmentTarget' { 'All devices' }
+            default { 'Available assignment' }
+        }
 
+        try {
         $settings = ConvertTo-WinTunerAppUpdateHashtable -InputObject (Get-WinTunerAppUpdateObjectValue -InputObject $assignment -Name 'settings')
         $existingAutoUpdate = Get-WinTunerAppUpdateObjectValue -InputObject $settings -Name 'autoUpdateSettings'
         $existingState = [string](Get-WinTunerAppUpdateObjectValue -InputObject $existingAutoUpdate -Name 'autoUpdateSupersededAppsState')
@@ -132,7 +147,22 @@ function Set-WinTunerAvailableAssignmentAutoUpdate {
         $assignmentUri = "https://graph.microsoft.com/v1.0/deviceAppManagement/mobileApps/$escapedGraphId/assignments/$([uri]::EscapeDataString($assignmentId))"
         $body = @{ settings = $settings } | ConvertTo-Json -Depth 30 -Compress
         $null = & $InvokeGraphRequest 'PATCH' $assignmentUri $body
+        # A successful PATCH alone does not prove Intune persisted the setting.
+        $verified = & $InvokeGraphRequest 'GET' $assignmentUri $null
+        $verifiedSettings = Get-WinTunerAppUpdateObjectValue $verified 'settings'
+        $verifiedAutoUpdate = Get-WinTunerAppUpdateObjectValue $verifiedSettings 'autoUpdateSettings'
+        if ([string](Get-WinTunerAppUpdateObjectValue $verified 'id') -ne $assignmentId -or
+            [string](Get-WinTunerAppUpdateObjectValue $verified 'intent') -ne 'available' -or
+            [string](Get-WinTunerAppUpdateObjectValue $verifiedAutoUpdate 'autoUpdateSupersededAppsState') -ne 'enabled') {
+            throw 'The AutoUpdate setting could not be verified.'
+        }
         $enabledCount++
+        }
+        catch {
+            # Continue with later targets, including All users and All devices.
+            # Do not replay deployment or expose raw service response bodies.
+            $failures.Add("${targetName}: AutoUpdate could not be enabled and verified. Check this assignment in Intune.")
+        }
     }
 
     $summary = if ($availableCount -eq 0) {
@@ -144,10 +174,14 @@ function Set-WinTunerAvailableAssignmentAutoUpdate {
     else {
         "Enabled AutoUpdate for $enabledCount Available assignment(s); already enabled for $alreadyEnabledCount."
     }
+    if ($failures.Count -gt 0) {
+        $summary = "Warning: AutoUpdate could not be confirmed for $($failures.Count) of $availableCount Available assignment(s). Enabled and verified: $enabledCount; already enabled: $alreadyEnabledCount. " + ($failures -join ' ')
+    }
     return [pscustomobject]@{
         AvailableCount      = $availableCount
         EnabledCount        = $enabledCount
         AlreadyEnabledCount = $alreadyEnabledCount
+        FailedCount         = $failures.Count
         Summary             = $summary
     }
 }
@@ -348,6 +382,16 @@ function Invoke-WinTunerAppUpdateItem {
             'The package builder returned no successful result.'
         }
 
+        $hashMismatch = ($buildResult -and (Get-WinTunerAppUpdateProperty -InputObject $buildResult -Name 'ChoiceRequired') -eq 'HashMismatch') -or $detail -match 'Hash mismatch'
+        $resourceMissing = -not $hashMismatch -and $detail -match '(?i)(?:\bHTTP\s*404\b|\bstatus code[^\r\n]*\b404\b|\b404\s*\(Not Found\))'
+        $reasonCode = if ($hashMismatch) { 'HashMismatch' } elseif ($resourceMissing) { 'PackageResourceNotFound' } else { 'PackageBuildFailed' }
+        $message = if ($hashMismatch) {
+            "Update blocked for ${name}: the downloaded installer does not match the WinGet SHA256. No upload was performed. Refresh package metadata or try again later; the integrity check cannot be bypassed."
+        }
+        elseif ($resourceMissing) {
+            "Package creation failed for ${name} [$packageId, $targetVersion]: a required package resource returned HTTP 404 (Not Found). A WinGet catalog entry does not guarantee that its manifest and installer are still available. Check source availability and refresh package metadata before retrying. No upload was performed."
+        }
+        else { "Package creation failed for ${name}: $detail" }
         return New-WinTunerAppUpdateItemResult `
             -Succeeded $false `
             -Name $name `
@@ -355,8 +399,8 @@ function Invoke-WinTunerAppUpdateItem {
             -TargetVersion $targetVersion `
             -GraphId $graphId `
             -PackageId $packageId `
-            -ReasonCode 'PackageBuildFailed' `
-            -Message "Package creation failed for ${name}: $detail"
+            -ReasonCode $reasonCode `
+            -Message $message
     }
 
     $effectiveVersion = if ([string]::IsNullOrWhiteSpace([string]$buildResult.EffectiveVersion)) {
