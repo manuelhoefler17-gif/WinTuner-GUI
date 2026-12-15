@@ -1,4 +1,5 @@
 Set-StrictMode -Version Latest
+Import-Module (Join-Path $PSScriptRoot 'WinTuner.Core.psm1') -ErrorAction Stop
 
 function Test-WinTunerUploadArtifact {
     param($Root, $Id, $Version)
@@ -15,7 +16,9 @@ function New-WinTunerPackageUploadResult {
         [bool]$Succeeded,
         [AllowNull()][string]$ErrorMessage,
         [AllowNull()][string]$ReasonCode,
-        [AllowNull()][string]$IntuneWinPath
+        [AllowNull()][string]$IntuneWinPath,
+        [string]$ErrorType = '',
+        [int]$StatusCode = 0
     )
 
     [pscustomobject]@{
@@ -23,7 +26,33 @@ function New-WinTunerPackageUploadResult {
         ErrorMessage  = $ErrorMessage
         ReasonCode    = $ReasonCode
         IntuneWinPath = $IntuneWinPath
+        ErrorType     = $ErrorType
+        StatusCode    = $StatusCode
     }
+}
+
+function New-WinTunerPackageUploadFailure {
+    param(
+        [Management.Automation.ErrorRecord]$Failure,
+        [string]$ReasonCode,
+        [string]$IntuneWinPath = ''
+    )
+    $status = 0
+    $exception = $Failure.Exception
+    while ($exception) {
+        $statusProperty = $exception.PSObject.Properties['StatusCode']
+        if ($statusProperty -and $statusProperty.Value) { $status = [int]$statusProperty.Value }
+        $responseProperty = $exception.PSObject.Properties['Response']
+        if ($responseProperty -and $responseProperty.Value) {
+            $responseStatus = $responseProperty.Value.PSObject.Properties['StatusCode']
+            if ($responseStatus -and $responseStatus.Value) { $status = [int]$responseStatus.Value }
+        }
+        if ($status -gt 0) { break }
+        $exception = $exception.InnerException
+    }
+    New-WinTunerPackageUploadResult -Succeeded $false -ErrorMessage $Failure.Exception.Message `
+        -ReasonCode $ReasonCode -IntuneWinPath $IntuneWinPath `
+        -ErrorType $Failure.Exception.GetType().FullName -StatusCode $status
 }
 
 function Invoke-WinTunerPackageUpload {
@@ -38,10 +67,7 @@ function Invoke-WinTunerPackageUpload {
         $validation = Test-WinTunerUploadArtifact $RootPackageFolder $PackageId $Version
     }
     catch {
-        return New-WinTunerPackageUploadResult `
-            -Succeeded $false `
-            -ErrorMessage $_.Exception.Message `
-            -ReasonCode 'ValidationError'
+        return New-WinTunerPackageUploadFailure -Failure $_ -ReasonCode 'ValidationError'
     }
 
     if (-not $validation -or -not [bool]$validation.IsValid) {
@@ -68,10 +94,7 @@ function Invoke-WinTunerPackageUpload {
         $null = Publish-WinTunerUploadPackage $PackageId $Version $RootPackageFolder
     }
     catch {
-        return New-WinTunerPackageUploadResult `
-            -Succeeded $false `
-            -ErrorMessage $_.Exception.Message `
-            -ReasonCode 'DeploymentFailed' `
+        return New-WinTunerPackageUploadFailure -Failure $_ -ReasonCode 'DeploymentFailed' `
             -IntuneWinPath ([string]$validation.IntuneWinPath)
     }
 
