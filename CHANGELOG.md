@@ -2,10 +2,26 @@
 
 All notable changes to WinTuner GUI are documented here.
 
-## [Unreleased]
+## [0.10.29] – Unreleased
 
-### Security
+### Added
+- Import TXT or CSV package-ID lists from WinGet Apps, review resolved target versions, and choose local packaging or packaging with upload to the verified tenant. Includes duplicate handling, per-package results and cooperative cancellation.
+- Search by app name or ID in a separate result list and click individual matches to add them to the package list. New searches replace only the search results; existing packages, versions and checkboxes remain unchanged. Keep the list and selection when changing between packaging and upload modes.
+- Check the latest stable WinTuner PowerShell module in PSGallery on each GUI startup and install newer versions for the current Windows user before import. Warn explicitly when the Gallery check fails; block startup on failed known updates or module imports.
+- Read-only installation-status viewer under Settings: select an exact managed Intune app and view installed, pending, failed, not-installed and not-applicable device counts with a retrieval timestamp.
+- Tenant-bound background app-list pagination and per-app report reads through the existing Graph session, with manual refresh and asynchronous cancellation on closing the viewer.
+- Unavailable reports and permission/service failures remain distinct from genuine zero counts. Reload the app list after uploads/updates; upload success is not device-installation success.
+
+### Fixed
+- Accept app names in imported TXT/CSV lists and search WinGet for exact package options. Search matches require explicit checkbox selection; unresolved names cannot be packaged.
+- Explicitly import the artifact validator in the upload module so nested package-list uploads can perform final validation. Show sanitized upload stage/type/HTTP diagnostics instead of assuming a connection or permission failure.
 - Replace caller-supplied BuildPackage, ValidateArtifact and DeployPackage ScriptBlocks with fixed private function calls in app updates, Discovery deployment and individual uploads. Tests use mocks instead; exact artifact validation and upload blocking remain in place.
+- Continue configuring Available-assignment AutoUpdate after an individual assignment failure, including All users and All devices targets. Read back changed settings before claiming success and surface unresolved AutoUpdate warnings in the update summary.
+- Keep the signed-out username editable with an interactive tenant profile. User edits or a committed recent-account selection visibly switch to manual sign-in while preserving saved profiles and clearing the previous tenant/app credentials.
+- Add Manual sign-in and Tenant profiles controls plus an explanatory hint directly to the login header. Sign-in changes remain blocked while connected or busy; settings-save failures block login instead of using stale profile credentials.
+- Read installation counts through the replacement getAppStatusOverviewReport action, mapping its schema/UTF-8 response and validating the returned app ID. Replace misleading generic tenant errors with sanitized HTTP diagnostics and pace manual refreshes/repeated logs.
+- Explain hash-mismatch update failures clearly and keep them blocked before upload. Digest digits that resemble HTTP codes no longer trigger transient retries of an integrity failure.
+- Explain HTTP 404 package-build failures with the package/version and missing-resource guidance. A WinGet catalog listing alone does not guarantee manifest or installer availability; failed builds remain blocked before upload.
 
 ## [0.10.28] – 2026-10-29
 

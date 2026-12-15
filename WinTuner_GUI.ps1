@@ -55,7 +55,7 @@ $PSDefaultParameterValues = @{
 # ============================================================
 
 # --- Application metadata ---
-$script:appVersion  = "0.10.28"
+$script:appVersion  = "0.10.29"
 
 # Bootstrap release dependencies and keep them synchronized with the GUI release.
 $requiredReleaseFiles = @(
@@ -64,6 +64,8 @@ $requiredReleaseFiles = @(
   'Modules/WinTuner.UpdateHistory.psm1',
   'Modules/WinTuner.UpdateRules.psm1',
   'Modules/WinTuner.TenantProfiles.psm1',
+  'Modules/WinTuner.InstallationStatus.psm1',
+  'Modules/WinTuner.PackageList.psm1',
   'Modules/WinTuner.Authentication.psm1',
   'Modules/WinTuner.Connection.psm1',
   'Modules/WinTuner.Core.psm1',
@@ -1603,6 +1605,564 @@ function Show-WinTunerUpdatePreview {
   } finally { $dialog.Dispose() }
 }
 
+function Show-WinTunerPackageList {
+  if (Test-WinTunerProfileSwitchBusy) { Update-Status 'Wait for the active operation to finish before importing a list.'; return }
+  Import-Module (Join-Path $PSScriptRoot 'Modules\WinTuner.PackageList.psm1') -Force -ErrorAction Stop
+  $importListCommand = Get-Command Import-WinTunerPackageList -ErrorAction Stop
+  $selectListCommand = Get-Command Select-WinTunerPackageListPlan -ErrorAction Stop
+  $mergeListCommand = Get-Command Merge-WinTunerPackageListPlan -ErrorAction Stop
+  $root = [string]$pathBox.Text
+  $repositoryRoot = $PSScriptRoot
+  $tenantId = [string]$script:currentGraphTenantId
+  $authenticationMode = [string]$script:currentAuthenticationMode
+  $upn = [string]$script:currentUserUpn
+  $clientId = [string]$script:currentClientId
+  $state = @{ Runner=$null; Async=$null; Plan=$null; Operation=''; Duplicates=0; Logged=0; CloseRequested=$false; ActiveIds=@() }
+  $operationId = [guid]::NewGuid().ToString('N')
+  $cancelPath = Join-Path ([IO.Path]::GetTempPath()) "wintuner-list-$operationId.cancel"
+  $progressPath = Join-Path ([IO.Path]::GetTempPath()) "wintuner-list-$operationId.json"
+  $dialog = [System.Windows.Forms.Form]::new()
+  $dialog.Text = 'Import package list'
+  $dialog.Size = [Drawing.Size]::new(950,650)
+  $dialog.MinimumSize = [Drawing.Size]::new(800,540)
+  $dialog.StartPosition = 'CenterParent'
+  $load = [System.Windows.Forms.Button]::new()
+  $load.Text = 'Load TXT / CSV...'
+  $load.SetBounds(12,12,150,28)
+  $mode = [System.Windows.Forms.ComboBox]::new()
+  $mode.DropDownStyle = 'DropDownList'
+  $mode.SetBounds(174,14,260,26)
+  [void]$mode.Items.AddRange(@('Package only','Package and upload to Intune'))
+  $mode.SelectedIndex = 0
+  $start = [System.Windows.Forms.Button]::new()
+  $start.Text = 'Start selected'
+  $start.SetBounds(446,12,165,28)
+  $start.Enabled = $false
+  $close = [System.Windows.Forms.Button]::new()
+  $close.Text = 'Close'
+  $close.SetBounds(623,12,155,28)
+  $folderLabel = [System.Windows.Forms.Label]::new()
+  $folderLabel.SetBounds(12,50,900,20)
+  $folderLabel.Anchor = 'Top,Left,Right'
+  $folderLabel.AutoEllipsis = $true
+  $folderLabel.Text = "Package folder: $root"
+  $help = [System.Windows.Forms.Label]::new()
+  $help.SetBounds(12,75,900,45)
+  $help.Anchor = 'Top,Left,Right'
+  $help.Text = "Load IDs or app names from TXT/CSV, or search by name. Check the apps to process; up to 500 entries.`r`nUploads create new Intune apps without assignments. Tenant: $(if($script:isConnected){$tenantId}else{'sign in before opening this dialog'})."
+  $searchBox = [System.Windows.Forms.TextBox]::new()
+  $searchBox.SetBounds(12,126,300,24)
+  $searchBox.PlaceholderText = 'App name or package ID'
+  $search = [System.Windows.Forms.Button]::new()
+  $search.Text = 'Search apps'
+  $search.SetBounds(324,124,130,28)
+  $checkAll = [System.Windows.Forms.Button]::new()
+  $checkAll.Text = 'Check all'
+  $checkAll.SetBounds(466,124,100,28)
+  $checkNone = [System.Windows.Forms.Button]::new()
+  $checkNone.Text = 'Uncheck all'
+  $checkNone.SetBounds(578,124,100,28)
+  $grid = [System.Windows.Forms.DataGridView]::new()
+  $resultsLabel = [System.Windows.Forms.Label]::new()
+  $resultsLabel.SetBounds(12,158,900,20)
+  $resultsLabel.Text = 'Search results — click a result to add it to the package list'
+  $searchResults = [System.Windows.Forms.DataGridView]::new()
+  $searchResults.SetBounds(12,180,906,100)
+  $searchResults.Anchor = 'Top,Left,Right'
+  $searchResults.ReadOnly = $true
+  $searchResults.AllowUserToAddRows = $false
+  $searchResults.AllowUserToDeleteRows = $false
+  $searchResults.RowHeadersVisible = $false
+  $searchResults.MultiSelect = $false
+  $searchResults.SelectionMode = 'FullRowSelect'
+  $searchResults.AutoSizeColumnsMode = 'Fill'
+  foreach ($column in 'Name','PackageId','Version') {
+    [void]$searchResults.Columns.Add($column,$column)
+    $searchResults.Columns[$column].SortMode = 'NotSortable'
+  }
+  $listLabel = [System.Windows.Forms.Label]::new()
+  $listLabel.SetBounds(12,288,900,20)
+  $listLabel.Text = 'Package list — check the apps to process'
+  $grid.SetBounds(12,310,906,236)
+  $grid.Anchor = 'Top,Bottom,Left,Right'
+  $grid.ReadOnly = $false
+  $grid.AllowUserToAddRows = $false
+  $grid.AllowUserToDeleteRows = $false
+  $grid.RowHeadersVisible = $false
+  $grid.AutoSizeColumnsMode = 'Fill'
+  $selectionColumn = [System.Windows.Forms.DataGridViewCheckBoxColumn]::new()
+  $selectionColumn.Name = 'Selected'
+  $selectionColumn.HeaderText = ''
+  $selectionColumn.AutoSizeMode = 'None'
+  $selectionColumn.Width = 35
+  [void]$grid.Columns.Add($selectionColumn)
+  foreach ($column in 'PackageId','Name','Version','Status','Message') {
+    [void]$grid.Columns.Add($column,$column)
+    $grid.Columns[$column].SortMode = 'NotSortable'
+    $grid.Columns[$column].ReadOnly = $true
+  }
+  $grid.Columns['Message'].FillWeight = 180
+  $status = [System.Windows.Forms.Label]::new()
+  $status.SetBounds(12,554,900,48)
+  $status.Anchor = 'Bottom,Left,Right'
+  $status.Text = "Load a package list. Upload tenant: $(if($script:isConnected){$tenantId}else{'sign-in required'})."
+  $dialog.Controls.AddRange(@($load,$mode,$start,$close,$folderLabel,$help,$searchBox,$search,$checkAll,$checkNone,$resultsLabel,$searchResults,$listLabel,$grid,$status))
+  $timer = [System.Windows.Forms.Timer]::new()
+  $timer.Interval = 200
+  $selectedIds = {
+    @($grid.Rows | Where-Object { $_.Cells['Selected'].Value -eq $true } | ForEach-Object { [string]$_.Cells['PackageId'].Value })
+  }.GetNewClosure()
+  $refreshControls = {
+    $busy = $null -ne $state.Runner
+    $load.Enabled = -not $busy
+    $mode.Enabled = -not $busy
+    $search.Enabled = -not $busy
+    $searchBox.Enabled = -not $busy
+    $searchResults.Enabled = -not $busy
+    $checkAll.Enabled = (-not $busy -and $state.Plan -and $grid.Rows.Count -gt 0)
+    $checkNone.Enabled = $checkAll.Enabled
+    $grid.Columns['Selected'].ReadOnly = $busy
+    $count = @(& $selectedIds).Count
+    $start.Enabled = (-not $busy -and $state.Plan -and $count -gt 0)
+    $start.Text = "Start selected ($count)"
+    $close.Text = if ($busy) { 'Cancel after current' } else { 'Close' }
+  }.GetNewClosure()
+  $showSearchResults = {
+    param($Plan)
+    $searchResults.Rows.Clear()
+    foreach ($item in $Plan.Items) {
+      $index=$searchResults.Rows.Add($item.Name,$item.PackageId,$item.Version)
+      $searchResults.Rows[$index].Tag=$item
+    }
+    $searchResults.Tag=$Plan
+    $searchResults.ClearSelection()
+    $status.Text="Found $($searchResults.Rows.Count) matches (up to 100). Click a result to add it to the package list."
+  }.GetNewClosure()
+  $addSearchResult = {
+    param([int]$RowIndex)
+    if ($state.Runner -or $RowIndex -lt 0 -or $RowIndex -ge $searchResults.Rows.Count) { return }
+    $item=$searchResults.Rows[$RowIndex].Tag
+    if (-not $item) { return }
+    $existing=$grid.Rows | Where-Object { [string]$_.Cells['PackageId'].Value -ieq [string]$item.PackageId } | Select-Object -First 1
+    if ($existing) {
+      $status.Text="$($item.PackageId) is already in the package list."
+      return
+    }
+    try {
+      $additional=[pscustomobject]@{RootPackageFolder=$searchResults.Tag.RootPackageFolder;Items=@($item)}
+      $combined=& $mergeListCommand -Plan $state.Plan -AdditionalPlan $additional
+      [void]$grid.Rows.Add($true,$item.PackageId,$item.Name,$item.Version,$item.Status,$item.Message)
+      $state.Plan=$combined
+      $status.Text="Added $($item.Name) [$($item.PackageId)] to the package list."
+      & $refreshControls
+    } catch { $status.Text=$_.Exception.Message }
+  }.GetNewClosure()
+  $applyResults = {
+    param($Results)
+    $rows = @($Results)
+    for ($index=0; $index -lt $rows.Count; $index++) {
+      $item = $rows[$index]
+      $row = $grid.Rows | Where-Object { [string]$_.Cells['PackageId'].Value -ieq [string]$item.PackageId } | Select-Object -First 1
+      if (-not $row) { continue }
+      $row.Cells['Status'].Value = [string]$item.Status
+      $row.Cells['Message'].Value = [string]$item.Message
+      if ($item.Succeeded) { $row.Cells['Selected'].Value = $false }
+      if ($index -ge $state.Logged) {
+        Write-Log "Package list $($item.Status): $($item.PackageId) v$($item.Version) - $($item.Message)"
+      }
+    }
+    $state.Logged = [Math]::Max($state.Logged,$rows.Count)
+  }.GetNewClosure()
+  $worker = @'
+param($Root,$Operation,$IdsJson,$PlanJson,$Folder,$Upload,$Tenant,$Mode,$Upn,$ClientId,$CancelPath,$ProgressPath)
+$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+try {
+  Import-Module WinTuner -ErrorAction Stop
+  Import-Module (Join-Path $Root 'Modules\WinTuner.PackageList.psm1') -Force -ErrorAction Stop
+  Import-Module (Join-Path $Root 'Modules\WinTuner.Intune.psm1') -ErrorAction Stop
+  if ($Upload -and $Operation -eq 'Run') {
+    $context=Confirm-WinTunerGraphContext -AuthenticationMode $Mode -UserPrincipalName $Upn -TenantId $Tenant -ClientId $ClientId
+    if ([string]$context.TenantId -ine $Tenant) { throw 'The verified tenant changed.' }
+  }
+  if ($Operation -eq 'Prepare') {
+    $data=New-WinTunerPackageListPlan -PackageIds @($IdsJson|ConvertFrom-Json) -RootPackageFolder $Folder -TenantId $Tenant -CancelPath $CancelPath
+  } elseif ($Operation -eq 'Search') {
+    $query=@($IdsJson|ConvertFrom-Json)[0]
+    $data=Find-WinTunerPackageListCandidates -Query $query -RootPackageFolder $Folder
+    if (Test-Path -LiteralPath $CancelPath) { throw 'App search canceled.' }
+  } else {
+    $plan=$PlanJson|ConvertFrom-Json -ErrorAction Stop
+    if ([bool]$plan.Upload -ne $Upload -or [string]$plan.RootPackageFolder -cne $Folder -or ($Upload -and [string]$plan.TenantId -ine $Tenant)) { throw 'The reviewed operation changed. Load the list again.' }
+    $data=Invoke-WinTunerPackageList -Plan $plan -CancelPath $CancelPath -ProgressPath $ProgressPath
+  }
+  [pscustomobject]@{Succeeded=$true;Data=$data;Message=''}|ConvertTo-Json -Depth 10 -Compress
+} catch {
+  [pscustomobject]@{Succeeded=$false;Data=$null;Message=$_.Exception.Message}|ConvertTo-Json -Depth 4 -Compress
+}
+'@
+  $begin = {
+    param([string]$Operation,[string[]]$Ids)
+    if ($state.Runner) { return }
+    $upload = $mode.SelectedIndex -eq 1
+    if ($upload -and $Operation -eq 'Run' -and -not (Test-WinTunerInstallationSession -TenantId $tenantId -AuthenticationMode $authenticationMode -Upn $upn -ClientId $clientId)) {
+      $status.Text='Close this dialog and sign in to the intended tenant before uploading.'
+      & $refreshControls
+      return
+    }
+    $planJson = ''
+    if ($Operation -eq 'Run') {
+      try {
+        $state.ActiveIds = @(& $selectedIds)
+        $operationPlan = & $selectListCommand -Plan $state.Plan -PackageIds $state.ActiveIds -Upload:$upload -TenantId $tenantId
+        $planJson = $operationPlan | ConvertTo-Json -Depth 8 -Compress
+      } catch { $status.Text=$_.Exception.Message; return }
+    }
+    $folder = if ($Operation -eq 'Run') { [string]$state.Plan.RootPackageFolder } else { $root }
+    Remove-Item -LiteralPath $cancelPath,$progressPath -Force -ErrorAction SilentlyContinue
+    if ($Operation -eq 'Search') { $searchResults.Rows.Clear() }
+    $state.Operation=$Operation
+    $state.Logged=0
+    $state.Runner=[powershell]::Create()
+    $status.Text = switch ($Operation) {
+      'Prepare' { 'Resolving exact IDs and target versions...' }
+      'Search' { 'Searching app names and package IDs...' }
+      default { 'Processing the checked apps...' }
+    }
+    & $refreshControls
+    try {
+      $null=$state.Runner.AddScript($worker).AddArgument($repositoryRoot).AddArgument($Operation).AddArgument((ConvertTo-Json -InputObject @($Ids) -Compress)).AddArgument($planJson).AddArgument($folder).AddArgument($upload).AddArgument($tenantId).AddArgument($authenticationMode).AddArgument($upn).AddArgument($clientId).AddArgument($cancelPath).AddArgument($progressPath)
+      $state.Async=$state.Runner.BeginInvoke()
+    } catch {
+      $state.Runner.Dispose()
+      $state.Runner=$null
+      $status.Text="Could not start package list: $($_.Exception.Message)"
+      & $refreshControls
+    }
+  }.GetNewClosure()
+  $load.Add_Click({
+    $picker=[System.Windows.Forms.OpenFileDialog]::new()
+    $picker.Filter='Package ID lists (*.txt;*.csv)|*.txt;*.csv'
+    try {
+      if ($picker.ShowDialog($dialog) -ne 'OK') { return }
+      $import=& $importListCommand -Path $picker.FileName
+      $state.Duplicates=$import.DuplicateCount
+      & $begin 'Prepare' $import.PackageIds
+    } catch {
+      $status.Text=$_.Exception.Message
+    } finally { $picker.Dispose() }
+  }.GetNewClosure())
+  $mode.Add_SelectedIndexChanged({
+    $status.Text="Selected action: $($mode.SelectedItem). Review the checked apps, then start."
+    & $refreshControls
+  }.GetNewClosure())
+  $start.Add_Click({ if ($state.Plan -and @(& $selectedIds).Count -gt 0) { & $begin 'Run' @() } }.GetNewClosure())
+  $search.Add_Click({
+    $query=$searchBox.Text.Trim()
+    if ($query.Length -lt 2) { $status.Text='Enter at least two characters to search for apps.'; return }
+    & $begin 'Search' @($query)
+  }.GetNewClosure())
+  $searchBox.Add_KeyDown({
+    param($sender,$eventArgs)
+    if ($eventArgs.KeyCode -eq 'Enter' -and $search.Enabled) {
+      $eventArgs.SuppressKeyPress=$true
+      $search.PerformClick()
+    }
+  }.GetNewClosure())
+  $searchResults.Add_CellClick({
+    param($sender,$eventArgs)
+    & $addSearchResult $eventArgs.RowIndex
+  }.GetNewClosure())
+  $grid.Add_CurrentCellDirtyStateChanged({
+    if ($grid.IsCurrentCellDirty) { [void]$grid.CommitEdit([System.Windows.Forms.DataGridViewDataErrorContexts]::Commit) }
+  }.GetNewClosure())
+  $grid.Add_CellValueChanged({ & $refreshControls }.GetNewClosure())
+  $checkAll.Add_Click({
+    foreach ($row in $grid.Rows) { if (-not $row.Cells['Selected'].ReadOnly) { $row.Cells['Selected'].Value=$true } }
+    & $refreshControls
+  }.GetNewClosure())
+  $checkNone.Add_Click({
+    foreach ($row in $grid.Rows) { $row.Cells['Selected'].Value=$false }
+    & $refreshControls
+  }.GetNewClosure())
+  $close.Add_Click({
+    if ($state.Runner) {
+      [IO.File]::WriteAllText($cancelPath,'cancel')
+      $status.Text='Cancel requested. Waiting for the current operation to finish...'
+    } else { $dialog.Close() }
+  }.GetNewClosure())
+  $timer.Add_Tick({
+    if (-not $state.Runner) { return }
+    if ($state.Operation -eq 'Run' -and (Test-Path -LiteralPath $progressPath)) {
+      try { & $applyResults @(Get-Content -LiteralPath $progressPath -Raw|ConvertFrom-Json -ErrorAction Stop) } catch {}
+    }
+    if (-not $state.Async -or -not $state.Async.IsCompleted) { return }
+    $operation=$state.Operation
+    try {
+      $output=@($state.Runner.EndInvoke($state.Async))
+      if (-not $output.Count) { throw 'The package list worker returned no result.' }
+      $result=([string]$output[-1])|ConvertFrom-Json -ErrorAction Stop
+      if (-not $result.Succeeded) { throw $result.Message }
+      if ($operation -eq 'Prepare') {
+        $state.Plan=$result.Data
+        $folderLabel.Text="Package folder: $($state.Plan.RootPackageFolder)"
+        $grid.Rows.Clear()
+        foreach ($item in $state.Plan.Items) {
+          $ready=$item.Status -eq 'Ready'
+          $checked=$ready -and -not ($item.PSObject.Properties['RequiresSelection'] -and $item.RequiresSelection)
+          $index=$grid.Rows.Add($checked,$item.PackageId,$item.Name,$item.Version,$item.Status,$item.Message)
+          $grid.Rows[$index].Cells['Selected'].ReadOnly = -not $ready
+        }
+        $status.Text="Loaded $($state.Plan.Items.Count) apps; $($state.Duplicates) duplicate IDs merged. Check the resolved apps to process."
+      } elseif ($operation -eq 'Search') {
+        & $showSearchResults $result.Data
+      } else {
+        & $applyResults @($result.Data.Results)
+        $completed = @($result.Data.Results | ForEach-Object { [string]$_.PackageId })
+        foreach ($row in $grid.Rows) {
+          if ([string]$row.Cells['PackageId'].Value -in $state.ActiveIds -and [string]$row.Cells['PackageId'].Value -notin $completed) {
+            $row.Cells['Status'].Value='Not processed'
+          }
+        }
+        $status.Text="Completed: $($result.Data.SuccessCount) successful, $($result.Data.FailureCount) failed, $($result.Data.UnprocessedCount) not processed."
+        Write-Log "Package list completed: $($result.Data.SuccessCount) successful, $($result.Data.FailureCount) failed, $($result.Data.UnprocessedCount) not processed."
+      }
+    } catch {
+      $status.Text="Package list failed: $($_.Exception.Message)"
+      Write-Log $status.Text
+    } finally {
+      $state.Runner.Dispose()
+      $state.Runner=$null
+      $state.Async=$null
+      & $refreshControls
+      if ($state.CloseRequested) { $dialog.Close() }
+    }
+  }.GetNewClosure())
+  $dialog.Add_FormClosing({
+    param($sender,$eventArgs)
+    if ($state.Runner) {
+      $eventArgs.Cancel=$true
+      $state.CloseRequested=$true
+      [IO.File]::WriteAllText($cancelPath,'cancel')
+      $status.Text='Waiting for the current operation to finish before closing...'
+    }
+  }.GetNewClosure())
+  $dialog.Add_Shown({$timer.Start()}.GetNewClosure())
+  try { [void]$dialog.ShowDialog($form) }
+  finally {
+    $timer.Stop()
+    $timer.Dispose()
+    $dialog.Dispose()
+    Remove-Item -LiteralPath $cancelPath,$progressPath -Force -ErrorAction SilentlyContinue
+    Update-PackageActionState
+  }
+}
+
+function Test-WinTunerInstallationSession {
+  param([string]$TenantId, [string]$AuthenticationMode, [string]$Upn, [string]$ClientId)
+  return [bool]($script:isConnected -and $script:currentGraphTenantId -eq $TenantId -and $script:currentAuthenticationMode -eq $AuthenticationMode -and $script:currentUserUpn -eq $Upn -and $script:currentClientId -eq $ClientId)
+}
+
+function Show-WinTunerInstallationStatus {
+  $tenant = [guid]::Empty
+  if (-not $script:isConnected -or -not [guid]::TryParse([string]$script:currentGraphTenantId,[ref]$tenant) -or $tenant -eq [guid]::Empty) {
+    Update-Status 'Sign in to view installation status for the verified tenant.'
+    return
+  }
+  if (Test-WinTunerProfileSwitchBusy) { Update-Status 'Wait for the active operation to finish before opening installation status.'; return }
+  $tenantId = $tenant.ToString('D')
+  $mode = [string]$script:currentAuthenticationMode
+  $upn = [string]$script:currentUserUpn
+  $clientId = [string]$script:currentClientId
+  $repositoryRoot = $PSScriptRoot
+  $dialog = New-Object System.Windows.Forms.Form
+  $dialog.Text = 'Installation status'
+  $dialog.ClientSize = New-Object System.Drawing.Size(900,490)
+  $dialog.MinimumSize = New-Object System.Drawing.Size(760,500)
+  $dialog.StartPosition = 'CenterParent'
+  $identity = New-Object System.Windows.Forms.Label
+  $identity.Text = "Tenant: $tenantId | Auth: $mode"
+  $identity.Location = New-Object System.Drawing.Point(15,15)
+  $identity.Size = New-Object System.Drawing.Size(865,20)
+  $identity.Anchor = 'Top,Left,Right'
+  $dialog.Controls.Add($identity)
+  $appsBox = New-Object System.Windows.Forms.ComboBox
+  $appsBox.DropDownStyle = 'DropDownList'
+  $appsBox.DisplayMember = 'Label'
+  $appsBox.Location = New-Object System.Drawing.Point(15,45)
+  $appsBox.Size = New-Object System.Drawing.Size(865,25)
+  $appsBox.DropDownWidth = 1000
+  $appsBox.Anchor = 'Top,Left,Right'
+  $dialog.Controls.Add($appsBox)
+  $load = New-Object System.Windows.Forms.Button
+  $load.Text = 'Reload apps'
+  $load.Location = New-Object System.Drawing.Point(15,85)
+  $load.Size = New-Object System.Drawing.Size(150,30)
+  $dialog.Controls.Add($load)
+  $refresh = New-Object System.Windows.Forms.Button
+  $refresh.Text = 'Refresh selected status'
+  $refresh.Location = New-Object System.Drawing.Point(175,85)
+  $refresh.Size = New-Object System.Drawing.Size(190,30)
+  $refresh.Enabled = $false
+  $dialog.Controls.Add($refresh)
+  $stamp = New-Object System.Windows.Forms.Label
+  $stamp.Location = New-Object System.Drawing.Point(380,91)
+  $stamp.Size = New-Object System.Drawing.Size(500,20)
+  $stamp.Anchor = 'Top,Left,Right'
+  $dialog.Controls.Add($stamp)
+  $grid = New-Object System.Windows.Forms.DataGridView
+  $grid.Location = New-Object System.Drawing.Point(15,130)
+  $grid.Size = New-Object System.Drawing.Size(865,235)
+  $grid.Anchor = 'Top,Bottom,Left,Right'
+  $grid.ReadOnly = $true
+  $grid.AllowUserToAddRows = $false
+  $grid.AllowUserToDeleteRows = $false
+  $grid.RowHeadersVisible = $false
+  $grid.AutoSizeColumnsMode = 'Fill'
+  [void]$grid.Columns.Add('State','Device state')
+  [void]$grid.Columns.Add('Count','Device count')
+  foreach ($label in @('Installed','Pending installation','Failed','Not installed','Not applicable')) { [void]$grid.Rows.Add($label,'Not queried') }
+  $dialog.Controls.Add($grid)
+  $status = New-Object System.Windows.Forms.Label
+  $status.Location = New-Object System.Drawing.Point(15,375)
+  $status.Size = New-Object System.Drawing.Size(865,35)
+  $status.Anchor = 'Bottom,Left,Right'
+  $dialog.Controls.Add($status)
+  $hint = New-Object System.Windows.Forms.Label
+  $hint.Text = 'Read-only Intune device reports; uploads do not confirm device installation. Reports can arrive later. Zero counts do not confirm rollout completion. Reload apps after an upload or update.'
+  $hint.Location = New-Object System.Drawing.Point(15,420)
+  $hint.Size = New-Object System.Drawing.Size(865,55)
+  $hint.Anchor = 'Bottom,Left,Right'
+  $dialog.Controls.Add($hint)
+  $state = @{ Runner=$null; Async=$null; StopAsync=$null; CloseRequested=$false; Operation=''; GraphId=''; NextQueryUtc=[datetimeoffset]::MinValue; LastFailure=''; LastFailureUtc=[datetimeoffset]::MinValue }
+  $updateActions = {
+    $idle = (-not $state.Runner -and [datetimeoffset]::UtcNow -ge $state.NextQueryUtc)
+    $load.Enabled=$idle
+    $appsBox.Enabled=(-not $state.Runner)
+    $refresh.Enabled=($idle -and $null -ne $appsBox.SelectedItem)
+  }.GetNewClosure()
+  $clear = {
+    foreach ($row in $grid.Rows) { $row.Cells[1].Value = 'Not queried' }
+    $stamp.Text = ''
+  }.GetNewClosure()
+  $worker = @'
+param($Root,$Operation,$TenantId,$Mode,$Upn,$ClientId,$GraphId)
+$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+Import-Module WinTuner -ErrorAction Stop
+Import-Module (Join-Path $Root 'Modules\WinTuner.Intune.psm1') -Force -ErrorAction Stop
+Import-Module (Join-Path $Root 'Modules\WinTuner.InstallationStatus.psm1') -Force -ErrorAction Stop
+$stage='Authentication'
+try {
+  $null = Confirm-WinTunerGraphContext -AuthenticationMode $Mode -UserPrincipalName $Upn -TenantId $TenantId -ClientId $ClientId
+  $contextReader = { Confirm-WinTunerGraphContext -AuthenticationMode $Mode -UserPrincipalName $Upn -TenantId $TenantId -ClientId $ClientId }.GetNewClosure()
+  $stage=if($Operation -eq 'Apps'){'Apps'}else{'Report'}
+  $data = if ($Operation -eq 'Apps') { Get-WinTunerInstallationApps -TenantId $TenantId -GetContext $contextReader } else { Get-WinTunerInstallationSummary -TenantId $TenantId -GraphId $GraphId -GetContext $contextReader }
+  [pscustomobject]@{ Succeeded=$true; Data=$data; Message='' } | ConvertTo-Json -Depth 8 -Compress
+} catch {
+  $failure=Get-WinTunerInstallationFailure -ErrorRecord $_ -Stage $stage
+  [pscustomobject]@{ Succeeded=$false; Data=$null; Message=$failure.Message; ErrorInfo=$failure } | ConvertTo-Json -Depth 4 -Compress
+}
+'@
+  $begin = {
+    param([string]$operation)
+    if ($state.Runner -or [datetimeoffset]::UtcNow -lt $state.NextQueryUtc) { return }
+    if (-not (Test-WinTunerInstallationSession -TenantId $tenantId -AuthenticationMode $mode -Upn $upn -ClientId $clientId)) { & $clear; $status.Text='Session changed. Close this view and sign in again.'; return }
+    if ($operation -eq 'Summary' -and -not $appsBox.SelectedItem) { return }
+    & $clear
+    $state.Operation = $operation
+    $state.GraphId = if ($operation -eq 'Summary') { [string]$appsBox.SelectedItem.GraphId } else { '' }
+    $load.Enabled=$false; $refresh.Enabled=$false; $appsBox.Enabled=$false
+    $status.Text = if ($operation -eq 'Apps') { 'Loading current WinTuner-managed apps from Intune...' } else { 'Reading device installation counts from Intune...' }
+    $runner = [powershell]::Create()
+    $state.Runner = $runner
+    try {
+      $null = $runner.AddScript($worker).AddArgument($repositoryRoot).AddArgument($operation).AddArgument($tenantId).AddArgument($mode).AddArgument($upn).AddArgument($clientId).AddArgument($state.GraphId)
+      $state.Async = $runner.BeginInvoke()
+    } catch {
+      $runner.Dispose(); $state.Runner=$null; $state.Async=$null
+      $load.Enabled=$true; $appsBox.Enabled=$true; $refresh.Enabled=($null -ne $appsBox.SelectedItem)
+      $status.Text='The report query could not be started. Close this view and try again.'
+    }
+  }.GetNewClosure()
+  $load.Add_Click({ & $begin 'Apps' }.GetNewClosure())
+  $refresh.Add_Click({ & $begin 'Summary' }.GetNewClosure())
+  $appsBox.Add_SelectedIndexChanged({
+    & $clear
+    & $updateActions
+    $status.Text='Select Refresh selected status to read this app report.'
+  }.GetNewClosure())
+  $timer = New-Object System.Windows.Forms.Timer
+  $timer.Interval=150
+  $timer.Add_Tick({
+    & $updateActions
+    if (-not $state.Runner -or -not $state.Async -or -not $state.Async.IsCompleted) { return }
+    if ($state.StopAsync -and -not $state.StopAsync.IsCompleted) { return }
+    $result=$null
+    try {
+      if ($state.StopAsync) { $state.Runner.EndStop($state.StopAsync) }
+      $output=@($state.Runner.EndInvoke($state.Async))
+      if ($output.Count -eq 0) { throw 'No report query result.' }
+      $result=([string]$output[-1]) | ConvertFrom-Json -ErrorAction Stop
+    } catch {
+      $status.Text='Installation status could not be read. Close this view and check the connection.'
+      if (-not $state.CloseRequested) { Write-Log 'Installation status query failed; no report data was displayed.' }
+    }
+    finally {
+      $state.Runner.Dispose(); $state.Runner=$null; $state.Async=$null; $state.StopAsync=$null
+      $load.Enabled=$true; $appsBox.Enabled=$true; $refresh.Enabled=($null -ne $appsBox.SelectedItem)
+    }
+    if ($state.CloseRequested) { $dialog.Close(); return }
+    if (-not (Test-WinTunerInstallationSession -TenantId $tenantId -AuthenticationMode $mode -Upn $upn -ClientId $clientId)) { & $clear; $status.Text='Session changed; results discarded. Close this view.'; return }
+    if (-not $result) { return }
+    if (-not $result.Succeeded) {
+      & $clear
+      $info=$result.ErrorInfo
+      $diagnostic="Stage=$($info.Stage); HTTP=$($info.StatusCode); Category=$($info.Category); Type=$($info.ExceptionType); Graph=$($info.GraphCode)"
+      $status.Text=[string]$result.Message
+      $stamp.Text=if([int]$info.StatusCode -gt 0){"HTTP $($info.StatusCode) | $($info.Category)"}else{[string]$info.Category}
+      $signature="$($state.Operation)|$($state.GraphId)|$diagnostic"
+      if ($signature -ne $state.LastFailure -or ([datetimeoffset]::UtcNow-$state.LastFailureUtc).TotalSeconds -ge 30) {
+        Write-Log ("Installation status query failed: {0} | {1}" -f [string]$result.Message,$diagnostic)
+        $state.LastFailure=$signature; $state.LastFailureUtc=[datetimeoffset]::UtcNow
+      }
+      $delay=if([int]$info.StatusCode -eq 429){30}else{3}
+      $state.NextQueryUtc=[datetimeoffset]::UtcNow.AddSeconds($delay)
+      & $updateActions
+      return
+    }
+    if ($state.Operation -eq 'Apps') {
+      if ([string]$result.Data.TenantId -ne $tenantId) { & $clear; $status.Text='Tenant changed; app list discarded.'; return }
+      $appsBox.Items.Clear()
+      foreach ($app in @($result.Data.Apps)) { [void]$appsBox.Items.Add($app) }
+      $status.Text="Loaded $($appsBox.Items.Count) apps; skipped $($result.Data.SkippedCount) entries with missing IDs/names."
+      if ($appsBox.Items.Count -gt 0) { $appsBox.SelectedIndex=0; & $begin 'Summary' }
+    } else {
+      $state.NextQueryUtc=[datetimeoffset]::UtcNow.AddSeconds(2)
+      & $updateActions
+      $data=$result.Data
+      if ([string]$data.TenantId -ne $tenantId -or [string]$data.GraphId -ne $state.GraphId -or -not $appsBox.SelectedItem -or [string]$appsBox.SelectedItem.GraphId -ne $state.GraphId) { & $clear; $status.Text='The selected app or tenant changed; results discarded.'; return }
+      if (-not $data.Succeeded) { & $clear; $status.Text=[string]$data.Message; return }
+      $fields=@('installedDeviceCount','pendingInstallDeviceCount','failedDeviceCount','notInstalledDeviceCount','notApplicableDeviceCount')
+      for ($index=0; $index -lt $fields.Count; $index++) { $grid.Rows[$index].Cells[1].Value=[string]$data.Counts.($fields[$index]) }
+      $stamp.Text='Retrieved: ' + ([datetimeoffset]$data.RetrievedAtUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss')
+      $status.Text=[string]$data.Message
+      $state.LastFailure=''
+      Write-Log "Installation status read for app $($state.GraphId) in tenant $tenantId."
+    }
+  }.GetNewClosure())
+  $dialog.Add_Shown({ $timer.Start(); & $begin 'Apps' }.GetNewClosure())
+  $dialog.Add_FormClosing({
+    param($sender,$eventArgs)
+    if ($state.Runner) {
+      $eventArgs.Cancel=$true; $state.CloseRequested=$true; $status.Text='Canceling the report query...'
+      if (-not $state.StopAsync) { try { $state.StopAsync=$state.Runner.BeginStop($null,$null) } catch {} }
+    }
+  }.GetNewClosure())
+  try { [void]$dialog.ShowDialog($form) }
+  finally { $timer.Stop(); $timer.Dispose(); if ($state.Runner) { $state.Runner.Dispose() }; $dialog.Dispose() }
+}
+
 function Show-WinTunerUpdateHistory {
   $tenant = [guid]::Empty
   if (-not $script:isConnected -or -not [guid]::TryParse([string]$script:currentGraphTenantId, [ref]$tenant)) {
@@ -1713,12 +2273,16 @@ function Complete-WinTunerAppUpdateBatch {
     return
   }
   $failedItems = [System.Collections.Generic.List[object]]::new()
+  $autoUpdateWarnings = [System.Collections.Generic.List[string]]::new()
   foreach ($itemResult in @($batchResult.Results)) {
     if ($itemResult.PSObject.Properties['HistoryWarning']) { Write-Log $itemResult.HistoryWarning }
     if ($itemResult.Succeeded) {
       Write-Log "Successfully updated in background: $($itemResult.Name) ($($itemResult.CurrentVersion) -> $($itemResult.EffectiveVersion))"
       if (-not [string]::IsNullOrWhiteSpace([string]$itemResult.AutoUpdateSummary)) {
         Write-Log "Available-assignment AutoUpdate for $($itemResult.Name): $($itemResult.AutoUpdateSummary)"
+        if ([string]$itemResult.AutoUpdateSummary -like 'Warning:*') {
+          $autoUpdateWarnings.Add("$($itemResult.Name): $($itemResult.AutoUpdateSummary)")
+        }
       }
       $cachedApp = $null
       foreach ($candidate in @($script:updateApps)) {
@@ -1739,16 +2303,25 @@ function Complete-WinTunerAppUpdateBatch {
       $failedItems.Add($itemResult)
     }
   }
-  if ($failedItems.Count -gt 0) {
-    $summary = "The following $($failedItems.Count) app(s) could not be updated:$([Environment]::NewLine)$([Environment]::NewLine)"
-    $summary += ($failedItems | ForEach-Object { "• $($_.Name): $($_.Message)" }) -join [Environment]::NewLine
-    [void][System.Windows.Forms.MessageBox]::Show($summary, "Update Summary – $($failedItems.Count) Failed", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning)
+  if ($failedItems.Count -gt 0 -or $autoUpdateWarnings.Count -gt 0) {
+    $summary = ''
+    if ($failedItems.Count -gt 0) {
+      $summary = "The following $($failedItems.Count) app(s) could not be updated:$([Environment]::NewLine)$([Environment]::NewLine)"
+      $summary += ($failedItems | ForEach-Object { "• $($_.Name): $($_.Message)" }) -join [Environment]::NewLine
+    }
+    if ($autoUpdateWarnings.Count -gt 0) {
+      $summary += "$([Environment]::NewLine)$([Environment]::NewLine)App uploads succeeded, but AutoUpdate needs review in Intune:$([Environment]::NewLine)"
+      $summary += $autoUpdateWarnings -join [Environment]::NewLine
+    }
+    [void][System.Windows.Forms.MessageBox]::Show($summary.Trim(), "Update Summary – $($failedItems.Count) Failed, $($autoUpdateWarnings.Count) AutoUpdate Warnings", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning)
   }
   $successCount = [int]$batchResult.SuccessCount
   $failureCount = [int]$batchResult.FailureCount
   $script:lastUpdateResultSummary = "Last update: $successCount successful, $failureCount failed"
+  if ($autoUpdateWarnings.Count -gt 0) { $script:lastUpdateResultSummary += ", $($autoUpdateWarnings.Count) AutoUpdate warning(s)" }
   $statusPrefix = if ($Context.Mode -eq 'Checked') { 'Checked apps updated' } else { 'All updates completed' }
   $retryHint = if ($failureCount -gt 0) { ' Failed candidates remain available for retry.' } else { '' }
+  if ($autoUpdateWarnings.Count -gt 0) { $retryHint += " $($autoUpdateWarnings.Count) AutoUpdate warning(s); review assignments in Intune." }
   Update-Status ("{0}: {1} successful, {2} failed.{3}" -f $statusPrefix, $successCount, $failureCount, $retryHint)
   Write-Log "Background update summary -> Mode: $($Context.Mode), Successful: $successCount, Failed: $failureCount"
   Update-UpdateActionState
@@ -2715,6 +3288,46 @@ function Test-WinTunerProfileSwitchBusy {
   return [bool]($script:isLoginOperationActive -or $script:isUpdateOperationActive -or $script:updateScanRunning -or $script:isSupersededOperationActive -or $script:discoveryScanRunning -or $script:isDiscoveryDeploymentActive -or $script:isPackageSearchActive -or $script:isVersionLookupActive -or $script:isPackageBuildActive -or $script:isPackageUploadActive)
 }
 
+function Switch-WinTunerManualSignIn {
+  param([AllowEmptyString()][string]$UserPrincipalName = '')
+  if ($script:isConnected -or (Test-WinTunerProfileSwitchBusy)) {
+    Update-Status 'Sign out and wait for the current operation before changing sign-in.'
+    return $false
+  }
+  try {
+    $manualSettings = Get-WinTunerTenantProfileSettings -Settings $script:settings -Profile $null -Connected $false -IsBusy $false
+    if (-not (Export-WinTunerSettings -Settings $manualSettings -Path $script:settingsPath)) { throw 'Manual sign-in could not be saved. Retry Manual sign-in.' }
+    $script:settings = $manualSettings
+    $script:activeTenantProfile = $null
+    $script:tenantProfileError = ''
+    if ([string]$usernameBox.Text -cne $UserPrincipalName) { $usernameBox.Text = $UserPrincipalName }
+    Update-WinTunerAuthenticationUI
+    Update-Status 'Manual sign-in selected. Enter the account for the next tenant.'
+    return $true
+  } catch {
+    $script:tenantProfileError = 'Manual sign-in could not be saved. Retry Manual sign-in.'
+    if ($script:activeTenantProfile) { $usernameBox.Text = [string]$script:activeTenantProfile.UserPrincipalName }
+    Update-WinTunerAuthenticationUI
+    Update-Status $script:tenantProfileError
+    return $false
+  }
+}
+
+function Update-WinTunerSignInActions {
+  if (-not $script:settings) { return }
+  $canChange = (-not $script:isConnected -and -not (Test-WinTunerProfileSwitchBusy))
+  if ($usernameBox) { $usernameBox.Enabled = ($canChange -and -not $script:tenantProfileError) }
+  if ($clearHistoryButton) { $clearHistoryButton.Enabled = ($canChange -and -not $script:settings.ActiveTenantProfileId) }
+  if ($manualSignInButton) {
+    $manualSignInButton.Visible = (-not $script:isConnected)
+    $manualSignInButton.Enabled = ($canChange -and ([bool]$script:settings.ActiveTenantProfileId -or $script:settings.AuthenticationMode -ne 'Interactive' -or [bool]$script:tenantProfileError))
+  }
+  if ($signInProfilesButton) {
+    $signInProfilesButton.Visible = (-not $script:isConnected)
+    $signInProfilesButton.Enabled = $canChange
+  }
+}
+
 function Initialize-WinTunerActiveTenantProfile {
   $script:activeTenantProfile = $null
   $script:tenantProfileError = ''
@@ -2739,7 +3352,7 @@ function Update-WinTunerTenantProfileSummary {
   if ($script:isConnected) {
     $tenantProfileSummaryLabel.Text = "Profile: $shortName | Tenant: $($script:currentGraphTenantId) | Auth: $($script:currentAuthenticationMode)"
   } elseif ($script:tenantProfileError) {
-    $tenantProfileSummaryLabel.Text = 'Profile unavailable. Open Settings > Tenant profiles.'
+    $tenantProfileSummaryLabel.Text = 'Sign-in configuration unavailable. Choose Manual sign-in or Tenant profiles below the username.'
   } elseif ($script:activeTenantProfile) {
     $tenantProfileSummaryLabel.Text = "Profile: $shortName | Expected tenant: $($script:activeTenantProfile.TenantId) | Auth: $($script:activeTenantProfile.AuthenticationMode)"
   } else {
@@ -2899,6 +3512,7 @@ function Update-WinTunerLoginButtonState {
   $loginButton.Enabled = (
     -not [bool]$script:isConnected -and
     -not [bool]$script:isLoginOperationActive -and
+    -not (Test-WinTunerProfileSwitchBusy) -and
     [bool]$validation.IsValid
   )
 }
@@ -2915,11 +3529,9 @@ function Update-WinTunerAuthenticationUI {
   }
   if ($usernameBox) {
     $usernameBox.Visible = ($showLoginControls -and $isInteractive)
-    $usernameBox.Enabled = (-not [bool]$script:isLoginOperationActive -and -not $script:settings.ActiveTenantProfileId)
   }
   if ($clearHistoryButton) {
     $clearHistoryButton.Visible = ($showLoginControls -and $isInteractive)
-    $clearHistoryButton.Enabled = (-not [bool]$script:isLoginOperationActive -and -not $script:settings.ActiveTenantProfileId)
   }
   if ($rememberCheckBox) {
     $rememberCheckBox.Visible = ($showLoginControls -and $isInteractive)
@@ -2935,12 +3547,14 @@ function Update-WinTunerAuthenticationUI {
   }
   if ($usernameError) {
     $usernameError.Visible = $showLoginControls
-    $usernameError.Text = if ($validation.IsValid) { '' } else { $validation.Reason }
+    $usernameError.Text = if (-not $validation.IsValid) { $validation.Reason } elseif ($script:settings.ActiveTenantProfileId -and $isInteractive) { 'Editing the username switches to Manual sign-in. Use Tenant profiles to choose another saved customer.' } elseif ($script:settings.ActiveTenantProfileId) { 'This profile uses application authentication. Choose Manual sign-in to use a user account.' } else { '' }
+    $usernameError.ForeColor = if ($validation.IsValid) { [System.Drawing.Color]::DodgerBlue } else { [System.Drawing.Color]::FromArgb(220,80,80) }
   }
   if ($authenticationSettingsButton) {
     $authenticationSettingsButton.Enabled = (-not [bool]$script:isConnected -and -not [bool]$script:isLoginOperationActive)
   }
   Update-WinTunerTenantProfileSummary
+  Update-WinTunerSignInActions
 
   Update-WinTunerLoginButtonState
 }
@@ -4401,7 +5015,7 @@ $contentWidth = [Math]::Max(760, $form.ClientSize.Width - 20)
 # Header panel – contains all login/top controls so they stay in one row
 $headerPanel = New-Object System.Windows.Forms.Panel
 $headerPanel.Dock = [System.Windows.Forms.DockStyle]::Top
-$headerPanel.Height = 83
+$headerPanel.Height = 105
 $form.Controls.Add($headerPanel)
 
 # Theme toggle button (top right, anchored so it never clips)
@@ -4466,8 +5080,10 @@ $clearHistoryButton.Add_Click({
 # Validation hint label for username
 $usernameError = New-Object System.Windows.Forms.Label
 $usernameError.Text = ""
-$usernameError.Location = New-Object System.Drawing.Point(88, 46)
-$usernameError.AutoSize = $true
+$usernameError.Location = New-Object System.Drawing.Point(10, 88)
+$usernameError.Size = New-Object System.Drawing.Size(740,17)
+$usernameError.Anchor = 'Top,Left,Right'
+$usernameError.AutoEllipsis = $true
 $usernameError.ForeColor = [System.Drawing.Color]::FromArgb(220,80,80)
 $headerPanel.Controls.Add($usernameError)
 
@@ -4477,6 +5093,33 @@ $usernameBox.add_TextChanged({
     Update-WinTunerAuthenticationUI
   }
 })
+$usernameBox.Add_TextUpdate({
+  if ($script:settings.ActiveTenantProfileId -and $script:settings.AuthenticationMode -eq 'Interactive') {
+    [void](Switch-WinTunerManualSignIn -UserPrincipalName ([string]$usernameBox.Text))
+  }
+})
+$usernameBox.Add_SelectionChangeCommitted({
+  if ($script:settings.ActiveTenantProfileId -and $script:settings.AuthenticationMode -eq 'Interactive') {
+    [void](Switch-WinTunerManualSignIn -UserPrincipalName ([string]$usernameBox.Text))
+  }
+})
+
+$manualSignInButton = New-Object System.Windows.Forms.Button
+$manualSignInButton.Text = 'Manual sign-in'
+$manualSignInButton.Location = New-Object System.Drawing.Point(10,43)
+$manualSignInButton.Size = New-Object System.Drawing.Size(145,24)
+$manualSignInButton.Add_Click({
+  $upn = if ($script:settings.AuthenticationMode -eq 'Interactive') { [string]$usernameBox.Text } else { '' }
+  if (Switch-WinTunerManualSignIn -UserPrincipalName $upn) { [void]$usernameBox.Focus() }
+})
+$headerPanel.Controls.Add($manualSignInButton)
+
+$signInProfilesButton = New-Object System.Windows.Forms.Button
+$signInProfilesButton.Text = 'Tenant profiles...'
+$signInProfilesButton.Location = New-Object System.Drawing.Point(165,43)
+$signInProfilesButton.Size = New-Object System.Drawing.Size(145,24)
+$signInProfilesButton.Add_Click({ Show-WinTunerTenantProfiles })
+$headerPanel.Controls.Add($signInProfilesButton)
 
 # Status label
 $script:statusLabel = New-Object System.Windows.Forms.Label
@@ -4526,13 +5169,13 @@ $headerPanel.Controls.Add($loginInfoLabel)
 $authSummaryLabel = New-Object System.Windows.Forms.Label
 $authSummaryLabel.Text = ''
 $authSummaryLabel.Location = New-Object System.Drawing.Point(88, 10)
-$authSummaryLabel.Size = New-Object System.Drawing.Size(480, 35)
+$authSummaryLabel.Size = New-Object System.Drawing.Size(480, 32)
 $authSummaryLabel.AutoEllipsis = $true
 $authSummaryLabel.Visible = $false
 $headerPanel.Controls.Add($authSummaryLabel)
 
 $tenantProfileSummaryLabel = New-Object System.Windows.Forms.Label
-$tenantProfileSummaryLabel.Location = New-Object System.Drawing.Point(10,64)
+$tenantProfileSummaryLabel.Location = New-Object System.Drawing.Point(10,71)
 $tenantProfileSummaryLabel.Size = New-Object System.Drawing.Size(740,17)
 $tenantProfileSummaryLabel.AutoEllipsis = $true
 $tenantProfileSummaryLabel.Anchor = 'Top,Left,Right'
@@ -4540,8 +5183,8 @@ $headerPanel.Controls.Add($tenantProfileSummaryLabel)
 
 # TabControl
 $tabControl = New-Object System.Windows.Forms.TabControl
-$tabControl.Location = New-Object System.Drawing.Point(10, 88)
-$tabControl.Size = New-Object System.Drawing.Size($contentWidth, 500)
+$tabControl.Location = New-Object System.Drawing.Point(10, 110)
+$tabControl.Size = New-Object System.Drawing.Size($contentWidth, 478)
 $tabControl.Visible = $true
 $tabControl.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right -bor [System.Windows.Forms.AnchorStyles]::Bottom
 $form.Controls.Add($tabControl)
@@ -4635,6 +5278,13 @@ $uploadButton.Width = 180
 $uploadButton.Visible = $true
 $uploadButton.Enabled = $false
 $tabCreate.Controls.Add($uploadButton)
+
+$importPackageListButton = [System.Windows.Forms.Button]::new()
+$importPackageListButton.Text = 'Import package list...'
+$importPackageListButton.Location = [Drawing.Point]::new(570,140)
+$importPackageListButton.Width = 180
+$importPackageListButton.Add_Click({ Show-WinTunerPackageList })
+$tabCreate.Controls.Add($importPackageListButton)
 
 # Recalculate package readiness whenever the selected app or package root changes.
 $dropdown.Add_SelectedIndexChanged({
@@ -5113,6 +5763,13 @@ $tenantProfilesButton.Size = New-Object System.Drawing.Size(180,35)
 $tenantProfilesButton.Add_Click({ Show-WinTunerTenantProfiles })
 $tabSettings.Controls.Add($tenantProfilesButton)
 
+$installationStatusButton = New-Object System.Windows.Forms.Button
+$installationStatusButton.Text = 'Installation status...'
+$installationStatusButton.Location = New-Object System.Drawing.Point(420,375)
+$installationStatusButton.Size = New-Object System.Drawing.Size(180,35)
+$installationStatusButton.Add_Click({ Show-WinTunerInstallationStatus })
+$tabSettings.Controls.Add($installationStatusButton)
+
 $graphPermissionsButton.Add_Click({
   $permissionSummary = @"
 USER LOGIN (Interactive)
@@ -5463,6 +6120,7 @@ function Update-PackageSearchActionState {
     }
 }
 function Update-LogoutActionState {
+    Update-WinTunerSignInActions
     try {
         $logoutButton.Enabled = (
             [bool]$script:isConnected -and
@@ -5619,68 +6277,29 @@ function Update-SupersededActionState {
 # Cache for winget searches to speed up repeated searches
 # (initialized at script scope; see earlier declaration)
 
-# Module check
-Update-Status "Checking WinTuner Module..."
+# Check/install the latest stable upstream dependency before its first import.
+Update-Status 'Checking WinTuner Module...'
 try {
-  if (Get-Module -ListAvailable -Name WinTuner) {
-    Update-Status "Module found."
-    
-    # Check if update is available (optional - don't force update every time)
-    # Uncomment the following block if you want automatic updates:
-    <#
-    try {
-      $installedVersion = (Get-Module -ListAvailable -Name WinTuner | Sort-Object Version -Descending | Select-Object -First 1).Version
-      $onlineVersion = (Find-Module -Name WinTuner -ErrorAction SilentlyContinue).Version
-      
-      if ($onlineVersion -and $onlineVersion -gt $installedVersion) {
-        Update-Status "Module update available ($installedVersion → $onlineVersion). Updating..."
-        
-        # Temporarily disable PSDefaultParameterValues for Update-Module
-        $savedDefaults = $PSDefaultParameterValues.Clone()
-        $PSDefaultParameterValues.Clear()
-        
-        Update-Module -Name WinTuner -ErrorAction Stop
-        
-        # Restore defaults
-        foreach ($key in $savedDefaults.Keys) {
-          $PSDefaultParameterValues[$key] = $savedDefaults[$key]
-        }
-        
-        Update-Status "Module updated to $onlineVersion"
-      } else {
-        Update-Status "Module is up to date (v$installedVersion)"
-      }
-    } catch { 
-      Write-Log "Module update check failed: $($_.Exception.Message)"
-      Update-Status "Module update skipped (using existing version)"
-    }
-    #>
-  } else {
-    Update-Status "Module not found, installing..."
-    try { Install-Module -Name WinTuner -Scope CurrentUser -Repository PSGallery -Force -ErrorAction Stop } catch { Update-Status ("Module install failed: {0}" -f $_.Exception.Message) }
+  $moduleStartup = Initialize-WinTunerDependency -ReportStatus { param($Message) Update-Status $Message }
+  if (-not [string]::IsNullOrWhiteSpace($moduleStartup.Warning)) {
+    [void][System.Windows.Forms.MessageBox]::Show(
+      $moduleStartup.Warning,
+      'WinTuner Module Update Warning',
+      [System.Windows.Forms.MessageBoxButtons]::OK,
+      [System.Windows.Forms.MessageBoxIcon]::Warning
+    )
   }
 } catch {
-  Update-Status ("Module install/update error: {0}" -f $_.Exception.Message)
-}
-try { 
-  Import-Module WinTuner -ErrorAction Stop 
-} catch {
-  $errMsg = $_.Exception.Message
-  Write-Log "Failed to import WinTuner module: $errMsg"
-  [System.Windows.Forms.MessageBox]::Show(
-    "Failed to import WinTuner module.`n`nError: $errMsg`n`nPlease install it:`nInstall-Module WinTuner -Scope CurrentUser",
-    "Module Import Failed",
+  Update-Status $_.Exception.Message
+  [void][System.Windows.Forms.MessageBox]::Show(
+    $_.Exception.Message,
+    'WinTuner Module Startup Failed',
     [System.Windows.Forms.MessageBoxButtons]::OK,
     [System.Windows.Forms.MessageBoxIcon]::Error
   )
-  # Disable all functional tabs except Settings
-  foreach ($tab in $tabControl.TabPages) {
-    if ($tab.Text -ne "Settings") { $tab.Enabled = $false }
-  }
-  if ($loginButton) { $loginButton.Enabled = $false }
+  $form.Dispose()
+  return
 }
-Update-Status "Module imported."
-
 # Login button
 $loginButton = New-Object System.Windows.Forms.Button
 $loginButton.Text = "Login to Tenant"

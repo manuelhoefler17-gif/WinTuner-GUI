@@ -107,8 +107,6 @@ Existing packages can be reused across GUI sessions only after the selected pack
 
 Changing the application, package version, or package root recalculates Upload readiness. Invalid or stale artifacts cannot enable Upload and are rebuilt when package creation is requested.
 
-The app-update, Discovery-deployment and individual-upload workflows use fixed private functions for package building, artifact validation and deployment. They do not accept caller-supplied `BuildPackage`, `ValidateArtifact` or `DeployPackage` ScriptBlocks. Tests use mocks instead. This narrows those interfaces; it does not replace downloaded-code integrity checks or a full security audit.
-
 ### 🔄 Self-update
 
 WinTuner GUI can check GitHub for newer releases.
@@ -242,6 +240,7 @@ WinTuner-GUI/
 │   ├── WinTuner.DiscoveryDeployment.psm1
 │   ├── WinTuner.DiscoveryScan.psm1
 │   ├── WinTuner.Intune.psm1
+│   ├── WinTuner.InstallationStatus.psm1
 │   ├── WinTuner.Logging.psm1
 │   ├── WinTuner.PackageBuild.psm1
 │   ├── WinTuner.PackageUpload.psm1
@@ -295,6 +294,9 @@ Exact artifact revalidation and tenant deployment used by the background upload 
 
 **`WinTuner.Settings.psm1`**
 Persistent settings handling.
+
+**`WinTuner.InstallationStatus.psm1`**
+Read-only, tenant-bound managed-app pagination and per-app device installation summaries, with strict count validation and sanitized service errors.
 
 **`WinTuner.SupersededRemoval.psm1`**
 Background deletion batching with per-app results and safe handling of already absent apps.
@@ -351,11 +353,55 @@ Update actions remain disabled until their required candidates or checked select
 
 Before each upload, the existing Intune version and assignment settings are checked again. A changed assignment or a built version that differs from the approved preview blocks that app's upload and requires a new review. This includes automatic previous-version package fallback.
 
+In development version 0.10.29, AutoUpdate configuration handles Available assignments independently, including **All users** and **All devices**. One failed assignment no longer prevents processing later assignments. Changed settings are read back before reporting success; unconfirmed settings appear as warnings in the update summary and must be checked in Intune. A warning does not undo a successful upload or automatically repeat deployment. Assignment targets, filters and Required/Uninstall intents are not changed.
+
 From version 0.10.25, transient HTTP 408, 429, 500, 502, 503 and 504 errors and timeout exceptions during package creation or direct delegated Graph requests have at most three attempts with a total retry-wait budget of 120 seconds. `Retry-After` is honored when available; otherwise increasing delays are used. Update package retries show their wait and attempt in the status/log. Complete app deployments are never automatically repeated. Authentication failures, hash mismatches and missing resources retain their existing handling. The Graph SDK keeps its own retry handling for app-only requests.
 
 From version 0.10.28, HTTP 429 without a usable `Retry-After` uses 15 and 30 seconds of backoff; other transient failures keep the 3 and 5 second fallback. A valid `Retry-After` takes precedence, including shorter delays. A server delay exceeding the remaining retry-wait budget stops the operation instead of retrying early. Background update retry messages appear once and include the HTTP status when known. These waits reduce immediate repeated requests but cannot guarantee that an external service will lift its rate limit before the final attempt.
 
+In development version 0.10.29, HTTP 404 package-build failures show the package ID/version and missing-resource guidance. A package can still appear in the WinGet catalog while its manifest or installer is unavailable. Check the source and refresh package metadata before retrying; a 404 alone does not identify which resource failed. Failed builds are not uploaded, and installer integrity checks remain mandatory.
+
 Open **Settings > Update history...** while signed in to view the latest 500 completed app-update results for the current tenant and export the displayed rows to CSV. History is stored locally under `%LOCALAPPDATA%\WinTuner\UpdateHistory\<tenant-id>` and retained across GUI restarts and cache clearing. It contains timestamps, package/version identifiers, outcome and reason code; raw service errors and authentication material are excluded. It is a local operational record, not a server audit log. An interrupted app may have no final history entry; earlier completed items remain recorded. CSV exports neutralize leading spreadsheet formulas in text values.
+
+#### Import package lists (development 0.10.29)
+
+Open **WinGet Apps > Import package list...** after choosing the package folder. Select **Package only** or **Package and upload to Intune**, then load a TXT file with one ID or app name per line, or a CSV file with a `PackageId` column (IDs or names). Comma and semicolon CSV delimiters are supported. Example TXT content:
+
+```text
+7zip.7zip
+Notepad++.Notepad++
+Microsoft.PowerToys
+```
+
+The limit is 500 input rows and 1 MB per file. Blank TXT lines and lines beginning with `#` are ignored; duplicate IDs are merged without regard to case. Plus signs in IDs such as `Notepad++.Notepad++` are supported. Resolved apps can be checked individually; unresolved entries cannot be selected. **Start selected** processes only checked apps. The preview fixes the exact versions and normalized package folder. Switching between packaging and packaging with upload preserves the list, versions, results and checkboxes.
+
+Imported names such as `FileZilla` trigger a WinGet search and add matching exact packages unchecked for your explicit selection. Unavailable names remain unresolved. Search results may include tag matches or alternatives; check the displayed name and ID. You can also search by app name or package ID directly in the dialog, without importing a file. A separate **Search results** list shows up to 100 matches with names, exact IDs and versions. Click one result to add only that app to the package list, checked for processing. Each search replaces the search results while preserving the package list, reviewed versions, results and checkboxes. Clicking an existing package does not add a duplicate. Use **Check all** / **Uncheck all** for the package list, which is limited to 500 apps.
+
+**Package only** works without tenant sign-in. To upload, sign in before opening the dialog and check the displayed tenant. Uploads create new Intune apps without assignments. Existing tenant apps are not automatically superseded by this import. Every package is validated against its exact metadata/version/file; existing local artifacts are reused only after that validation. Hash mismatches and unexpected built versions block upload. The upload helper performs the final artifact validation again.
+
+Operations run in a background runspace with per-package results. A failed package does not stop later packages. **Cancel after current** stops before the next package; cancellation during packaging also prevents the pending upload. An already running upload finishes before the dialog closes. Completed uploads are not automatically replayed. Successful apps are unchecked automatically; failed or unprocessed apps remain checked for an explicit retry. To upload previously packaged apps, switch the mode, check the desired rows again and start the selection.
+
+#### Package operation interfaces (development 0.10.29)
+
+Package building, artifact validation and deployment in app updates, Discovery deployment and individual uploads use fixed private functions. These workflow entry points no longer accept `BuildPackage`, `ValidateArtifact` or `DeployPackage` ScriptBlocks. Automated tests substitute those functions with mocks; GUI/package data is passed as arguments. This narrows those interfaces and removes the flagged callback pattern, but does not replace source-integrity checks or constitute a full security audit.
+
+#### WinTuner module updates (development 0.10.29)
+
+Each GUI startup checks the latest stable **WinTuner PowerShell module** in the public PowerShell Gallery before importing it. A missing or newer version is installed for the current Windows user using an exact version; existing versions are retained and newer local versions are not downgraded. Prerelease versions are not requested, repository trust is not changed, and publisher checks are not bypassed. The startup check is separate from the GUI's GitHub update check and the optional app-update scan after login.
+
+If the Gallery cannot be queried, an installed module can be used with an explicit warning that its freshness could not be verified. A failed installation of a known newer version, a failed import, or no installed module while offline stops startup with an error. Start the GUI in a fresh PowerShell 7 process so an older loaded assembly cannot be mixed with a newer module.
+
+#### Installation status (development 0.10.29)
+
+After an upload or update, open **Settings > Installation status...** while signed in and idle. The viewer loads WinTuner/WingetIntune-managed Win32 apps through the verified Graph session, including multiple pages. Choose the exact app by name, version and Intune app ID. **Reload apps** reads the current inventory after an upload/replacement; **Refresh selected status** reads only the selected app report. The first app is queried once after loading the list; there is no continuous polling or automatic report scan for every app. Superseded versions may still appear in the inventory, so select the intended version/ID.
+
+The viewer shows **Installed**, **Pending installation**, **Failed**, **Not installed** and **Not applicable** device counts separately, together with the local retrieval time. These are Intune report values, not predictions from assignments. Upload completion does not confirm device installation, and newly uploaded apps may have no report yet. A complete report containing zeros is displayed as zero with a reporting-delay notice; missing/malformed reports and access/service errors display no counts. Changing apps or starting a new query clears the previous counts and timestamp.
+
+Reads run in a background runspace, verify the tenant before and after requests, and discard results if the GUI session changes. Closing the viewer cancels an active read asynchronously before disposing it. The viewer creates no assignments, starts no deployments and stores no report files. Existing upload/update results are unaffected by report availability.
+
+The viewer uses **getAppStatusOverviewReport**, the replacement for the old installSummary navigation property described in [Microsoft's reporting migration notice](https://techcommunity.microsoft.com/blog/intunecustomersuccess/support-tip-retrieving-intune-apps-reporting-data-from-microsoft-graph-beta-api/3851578). This report uses a **POST to retrieve data**, with an exact ApplicationId filter; it does not change apps or assignments. The dedicated helper accepts only that report action, while general delegated Graph requests remain limited to GET/PATCH. The returned UTF-8 report is mapped by schema column names, including Int64 counts, and its ApplicationId must match the selected app. No new sign-in scopes are requested automatically; access errors are shown explicitly for permission/role review.
+
+Report failures show their actual HTTP status/category instead of assuming a tenant switch. Logs include only the request stage, HTTP number, fixed category, framework exception type and allowlisted Graph error code. Raw error bodies, tokens and URLs are excluded. Refresh is briefly disabled between reads (three seconds after errors, thirty after HTTP 429), and repeated identical failures are logged at most once per thirty seconds per view/app until a successful report resets the failure state.
 
 #### Update rules (since version 0.10.26)
 
@@ -408,6 +454,8 @@ Typical settings include the package path, automatic update checking, remembered
 Open **Settings > Tenant profiles...** to save the current authentication configuration under a customer name. Enter the customer's expected **directory/tenant GUID**; when signed in, the verified tenant ID is filled in and cannot be changed in the save dialog. Profiles explicitly retain the interactive username, authentication mode, application/certificate identifiers and default package folder, independently of Remember me. Saving a profile does not switch the current session. Use **Use selected** after logout to activate it; profiles are also restored after restarting the GUI.
 
 Switching requires logout and idle operations. The previous identity and protected secret are cleared before applying another profile. The header shows the profile, authentication mode and expected tenant before login, and the verified actual tenant after login. The selected tenant GUID is checked in the login worker before Intune inventory reads; a mismatch blocks the session. A deleted or damaged selected profile blocks login until another profile or **Manual configuration** is explicitly chosen. Manual configuration clears the previous authentication identity; editing **Authentication...** also detaches the selected profile and returns to manual mode. To change a saved configuration, save it under a new name and delete the old profile when no longer needed.
+
+In development 0.10.29, **Manual sign-in** and **Tenant profiles...** are also available directly below the username while signed out. An interactive profile no longer locks the username: typing or choosing another recent account visibly selects manual sign-in, clears the previous tenant/application credential configuration and keeps the entered text. The saved profile itself remains unchanged and can be selected again. Programmatic profile restoration does not trigger this change. A hint explains the behavior before editing; connected sessions and active operations block sign-in changes. If saving the manual configuration fails, login is blocked and the existing profile remains selected.
 
 Profiles are stored separately in `%APPDATA%\WinTunerGUI\TenantProfiles.json`, using validated, serialized atomic writes. They contain no tokens, plaintext secrets or certificate private keys. The optional checkbox copies an **already DPAPI-protected** client secret into that profile for reuse by the same Windows user on the same computer; leaving it unchecked prompts for the secret at login. Profile deletion removes that profile's protected secret copy; it does not revoke the credential in Entra or remove copies in other profiles/settings. These files are local configuration, not a portable credential vault. Clear All Caches does not delete profiles.
 

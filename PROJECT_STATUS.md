@@ -2,7 +2,7 @@
 
 ## Current Version
 
-Development version: **0.10.28**
+Development version: **0.10.29**
 
 Latest published stable release: **v0.10.28**
 
@@ -18,12 +18,36 @@ Branches:
 
 The v0.10.28 release is published and verified. The retry fix and release metadata reached `main` through Pull Requests #155 and #156; `Test` is synchronized with `main` after each merge.
 
-## Source-only security hardening after 0.10.28
+## Development Work for 0.10.29
 
-- Removed BuildPackage, ValidateArtifact and DeployPackage executable parameters from app updates, Discovery deployment and individual uploads. Fixed private helpers retain the existing build/validation/deployment behavior, including Graph identity and KeepAssignments.
-- Tests now use Pester mocks and test-only isolated-runspace substitutes. Boundary tests verify callback rejection before execution, private helpers and argument forwarding without interpreting code-like text.
-- Validation: all 57 PowerShell files parse, all 238 Pester tests pass, and git diff --check passes. No live tenant deployment was performed for this refactor.
-- This focused change is separate from the local, unreleased 0.10.29 development work. No tag, release or release-asset replacement is included. The external security checker must be rerun against main after integration.
+- Added a package-list dialog in WinGet Apps with TXT/CSV import, exact ID/version resolution, duplicate handling, local-package versus verified-tenant upload modes, background processing, per-package results and cooperative cancellation. Limits are 500 input rows/1 MB; upload creates new unassigned Intune apps. Existing centralized artifact validation/reuse and final upload validation are preserved; reviewed versions cannot silently fall back. The reported Notepad++.Notepad++ ID now passes import and real source resolution.
+- Automated list coverage includes TXT/CSV, plus signs, unsafe IDs, unresolved/duplicate plans, package-only isolation, validated reuse, hash/artifact/version blocking, tenant changes, cancellation before uploads and progress-write failures. The actual GUI worker is exercised through JSON in both modes with simulated uploads. Real read-only preview resolved 7zip.7zip, Microsoft.PowerToys and Notepad++.Notepad++. Desktop automation did not expose the newly started GUI window. The user subsequently confirmed the manual search/selection flow and, on 2026-12-15, the real package-list upload after the nested-module fix.
+
+- Imported TXT/CSV entries now accept app names as well as exact IDs. Names search WinGet and expand to deduplicated exact package options marked RequiresSelection; the unspecialized plan cannot run until explicit selection creates an exact operation plan. Missing searches stay unresolved. Live FileZilla verification matched the winget CLI: only GregorKrebs.NeoSSHWinManager via its alternative tag, no FileZilla package in the queried source. No substitute is selected automatically.
+- Package-list mode changes now preserve imported rows, exact reviewed versions, results and checkbox selection. Added asynchronous name/ID search with up to 100 safe matches per query in a separate result grid. Clicking one match adds only that exact package, checked, to the package list; new searches replace only the result grid. Duplicate clicks preserve the existing version, result and checkbox. Imported resolved IDs start checked; imported name suggestions remain unchecked. The package list has a 500-app limit. Only checked resolved apps enter the operation plan; successful rows are unchecked while failures/unprocessed rows remain available for explicit retry.
+- Reproduced the reported all-upload failure locally: the nested upload module could not resolve Test-WinTunerPackageArtifact. The upload module now imports its own Core dependency. Regression tests exercise actual nested final validation with only the external deployment stubbed, including zero deployments if the exact artifact disappears. Upload results expose sanitized stage/type/HTTP diagnostics; the user confirmed the real tenant upload after this fix on 2026-12-15.
+- Read-only live name search for OLE DB resolved the distinct Microsoft.SQLServer.OLEDBDriver.18 and .19 packages. Native WinForms control tests cover preserved rows/checks on mode changes and subset-result mapping by package ID. No real tenant writes were performed by automated validation.
+- The fixed-call security refactor was integrated separately into main through PR #158 on 2026-11-02 (merge 057b941), after all 238 tests on the stable baseline, both GitHub checks and an automated review without findings. main/Test were synchronized; all 24 saved local development files were restored and SHA256-verified. The remaining 0.10.29 work passed 347 local tests and its package-list upload was manually confirmed; Git integration was authorized on 2026-12-15. No tag/release was created by this integration; the external scanner must be rerun against main.
+
+- Feature-list item 6: read-only installation-status viewer in Settings, available while signed in and idle. App selection includes name, version and exact Intune ID; refresh reads only that app's report.
+- Managed-app inventory uses paginated Graph beta reads in the same verified session as the installation report. External/cyclic pagination is rejected; the expected tenant is checked before/after each request and results are discarded if the GUI identity/session changes.
+- Shows installed, pending, failed, not-installed and not-applicable device counts separately with a retrieval timestamp. Missing/malformed reports and access errors never become fake zero counts. Upload success remains separate from device-installation success.
+- Initial app-list loading reads the first report once. Later app/report reads are manual; there is no continuous polling or report query per inventory entry. Existing superseded versions remain selectable by exact version/ID.
+- Background reads support asynchronous cancellation on closing the viewer. Report errors are sanitized and do not alter existing upload/update results. No new permissions or report persistence were added.
+- Addressed the reported confusing username lock after logout with a selected profile. Interactive usernames are editable while signed out and idle; user input or committed recent-account selection visibly switches to manual sign-in, preserves the input and saved profile, and clears old tenant/application credentials.
+- Added direct Manual sign-in and Tenant profiles controls with explanatory header text and room for narrow-window theme layout. Programmatic restoration keeps its profile; connected/busy states block changes and save failures block login.
+- Manual testing exposed the obsolete installSummary API path despite its remaining API reference page. Switched to Microsoft's documented getAppStatusOverviewReport replacement, with exact app filtering, schema-based Int64 mapping and UTF-8/HTTP response handling. The POST helper is restricted to this read-only report action; general Graph requests retain GET/PATCH only.
+- Report failures now expose sanitized stage/HTTP/category/type/allowlisted Graph-code diagnostics, not raw bodies or a blanket tenant-change explanation. Manual refresh is paced and identical report errors are logged at most once per thirty seconds per app/view until recovery.
+- The reported Chrome SHA256 mismatch remains safely blocked. The batch result now explains the integrity failure, and a digest containing 429/500-like digits cannot cause automatic integrity retries. No bypass or unvalidated fallback was added.
+- Automated validation passed: all 64 PowerShell files parse without errors, all 347 Pester tests pass, and git diff --check passes. Tests cover report schema/order, UTF-8 and HTTP responses, Int64 and zero counts, absent/ambiguous/invalid reports, exact returned app IDs, paginated/empty inventories, external/cyclic link rejection, tenant changes, safe POST restrictions and sanitized HTTP diagnostics. The actual report worker is covered with interactive, client-secret and certificate contexts. Native ComboBox events cover profile restoration versus user edits, recent-account selection, partial/full username validation, logout editability, credential clearing, preserved profile files and busy/save-failure guards. Integrity tests verify zero uploads for a hash mismatch and no retries caused by HTTP-like digits in a digest.
+- The test runner now also fails when Pester reports a failed test container/discovery, even when FailedCount is zero.
+- HTTP 404 package-build results now identify the package/version and explain catalog versus resource availability without assuming whether a manifest or installer failed. No upload follows a failed build; unrelated errors and integrity failures retain their own handling.
+- Investigated missing AutoUpdate on global Available targets: the existing helper was target-independent, but stopped at its first assignment error and did not verify persisted changes. Per-assignment failures now allow later targets to proceed; changed settings are read back, and unresolved warnings surface in the GUI summary. Tests explicitly cover All users/All devices, preserved settings/targets, mixed intents, continuation after 404 and unchanged readback. Live confirmation of the reported global-target case remains pending.
+- Final manual GUI/tenant validation is pending, including comparison with Intune and closing the viewer during an active read. Tags and publication for 0.10.29 still require separate approval.
+- Added a startup check for the latest stable upstream WinTuner module from the public PSGallery. Missing/new versions are installed at CurrentUser scope before exact-version import, without removing existing versions, changing trust or skipping publisher checks. Gallery failures explicitly warn before using an installed version; failed known updates/imports stop startup. A loaded older module requires a fresh process.
+- Live startup-helper validation installed and imported the Gallery's stable WinTuner 1.4.1 for the current user. All eight required upstream cmdlets and the existing deployment parameters are present. No tenant writes were performed during validation. Brother iPrint&Scan was identified by the user as the app affected by the pending global-target AutoUpdate case.
+- Remaining feature-list items after this block: 7 (controlled old-app cleanup), 8 (sanitized diagnostic export).
+- Addressed the reported security-check pattern by removing BuildPackage/ValidateArtifact/DeployPackage executable parameters from app updates, Discovery deployment and individual uploads. Fixed private helper calls preserve the prior build, exact-validation, Graph-ID/KeepAssignments and deployment behavior. Pester mocks replace callback injection in tests; isolated-runspace substitutes remain test-only. Boundary tests reject all three parameters before executing supplied code and check deployment forwarding/code-like text as data. The external security scanner has not been rerun; other callback interfaces and download integrity are outside this focused change.
 
 ## Completed Work for 0.10.28
 
@@ -798,6 +822,6 @@ Latest published stable release:
 
 Current development version:
 
-**0.10.28**
+**0.10.29**
 
 0.10.28 was published and its assets/standalone bootstrap verified on 2026-10-29. The `main` and `Test` branches are synchronized after each release-documentation merge.

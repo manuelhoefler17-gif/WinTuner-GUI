@@ -3,6 +3,73 @@
 
 Set-StrictMode -Version Latest
 
+function Initialize-WinTunerDependency {
+    [CmdletBinding()]
+    param(
+        [scriptblock]$GetInstalled = { Get-Module -ListAvailable -Name WinTuner -ErrorAction Stop },
+        [scriptblock]$FindLatest = {
+            $repository = Get-PSRepository -Name PSGallery -ErrorAction Stop
+            if ([string]$repository.SourceLocation -notin @('https://www.powershellgallery.com/api/v2','https://www.powershellgallery.com/api/v2/')) {
+                throw 'PSGallery does not point to the public PowerShell Gallery.'
+            }
+            Find-Module -Name WinTuner -Repository PSGallery -ErrorAction Stop
+        },
+        [scriptblock]$InstallVersion = {
+            param($Version)
+            Install-Module -Name WinTuner -RequiredVersion $Version -Repository PSGallery -Scope CurrentUser -Force -Confirm:$false -ErrorAction Stop
+        },
+        [scriptblock]$GetLoaded = { Get-Module -Name WinTuner },
+        [scriptblock]$ImportVersion = {
+            param($Version)
+            Import-Module -FullyQualifiedName @{ModuleName='WinTuner';RequiredVersion=$Version} -Global -ErrorAction Stop
+        },
+        [scriptblock]$ReportStatus = { param($Message) }
+    )
+
+    $ErrorActionPreference = 'Stop'
+    # Avoid ambient wildcard defaults interfering with PowerShellGet's HTTP calls.
+    # This scope does not alter the caller's PSDefaultParameterValues.
+    $PSDefaultParameterValues = @{}
+    $installed = @(& $GetInstalled | Sort-Object { [version]$_.Version } -Descending | Select-Object -First 1)
+    $selectedVersion = if ($installed.Count) { [version]$installed[0].Version } else { $null }
+    $latestVersion = $null
+    $warning = ''
+    & $ReportStatus 'Checking WinTuner module updates in PSGallery...'
+    try {
+        $latest = @(& $FindLatest)
+        if ($latest.Count -ne 1 -or [string]$latest[0].Name -ne 'WinTuner') { throw 'Invalid Gallery module result.' }
+        $latestVersion = [version]$latest[0].Version
+        if ($latestVersion -le [version]'0.0') { throw 'Invalid Gallery module version.' }
+    }
+    catch {
+        if ($null -eq $selectedVersion) { throw 'WinTuner is not installed and its latest version could not be checked in PSGallery. Check the connection and restart.' }
+        $warning = "Latest WinTuner version could not be verified in PSGallery. Using installed version $selectedVersion."
+        & $ReportStatus "Warning: $warning"
+    }
+
+    $changed = $false
+    if ($null -ne $latestVersion -and ($null -eq $selectedVersion -or $latestVersion -gt $selectedVersion)) {
+        # .NET assemblies from an older WinTuner must not be mixed with new ones.
+        if (@(& $GetLoaded).Count -gt 0) { throw 'WinTuner is already loaded. Close this PowerShell process and start the GUI in a fresh PowerShell 7 process to update it.' }
+        & $ReportStatus "Installing WinTuner $latestVersion for the current Windows user..."
+        try { $null = & $InstallVersion $latestVersion.ToString() }
+        catch { throw "WinTuner $latestVersion could not be installed. Check PSGallery connectivity, write permissions and any installation conflicts, then restart. Existing versions were not removed." }
+        $verified = @(& $GetInstalled | Where-Object { [version]$_.Version -eq $latestVersion })
+        if ($verified.Count -eq 0) { throw "WinTuner $latestVersion was not found after installation. Restart after checking the module installation." }
+        $selectedVersion = $latestVersion
+        $changed = $true
+    }
+
+    $loaded = @(& $GetLoaded)
+    if (@($loaded | Where-Object { [version]$_.Version -ne $selectedVersion }).Count -gt 0) {
+        throw 'A different WinTuner version is already loaded. Start the GUI in a fresh PowerShell 7 process.'
+    }
+    try { $null = & $ImportVersion $selectedVersion.ToString() }
+    catch { throw "WinTuner $selectedVersion could not be imported. Start a fresh PowerShell 7 process and check the module installation." }
+    & $ReportStatus "WinTuner module imported: v$selectedVersion"
+    [pscustomobject]@{ Version=$selectedVersion.ToString(); LatestVersion=$(if ($null -ne $latestVersion) {$latestVersion.ToString()} else {''}); Changed=$changed; Warning=$warning }
+}
+
 function Test-IsNewerVersion {
     [CmdletBinding()]
     param(
@@ -488,4 +555,4 @@ function Get-WinTunerPackageSearchActionState {
     }
 }
 
-Export-ModuleMember -Function Test-IsNewerVersion, Test-WinTunerPackageRoot, Test-WinTunerPackageArtifact, Get-WinTunerUpdateActionState, Get-WinTunerDiscoveryActionState, Get-WinTunerSupersededActionState, Get-WinTunerPackageSearchActionState
+Export-ModuleMember -Function Initialize-WinTunerDependency, Test-IsNewerVersion, Test-WinTunerPackageRoot, Test-WinTunerPackageArtifact, Get-WinTunerUpdateActionState, Get-WinTunerDiscoveryActionState, Get-WinTunerSupersededActionState, Get-WinTunerPackageSearchActionState
